@@ -1,0 +1,842 @@
+"""
+Laptop Status Screen - v2.2.0
+Serves a live status page on http://127.0.0.1:8765 (this computer only).
+
+Run:  python app.py            (opens the page in your browser)
+      python app.py --no-browser
+
+Anything that cannot be read is sent as null and the page shows "not available".
+No admin rights needed.
+"""
+import ctypes
+import json
+import os
+import shutil
+import subprocess
+import socket
+import struct
+import sys
+import threading
+import time
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import psutil
+
+VERSION = "2.2.2"
+HOST, PORT = "127.0.0.1", 8765
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+IS_WIN = sys.platform == "win32"
+BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+CONFIG_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+
+if IS_WIN:
+    DRIVES = [("C: System", "C:\\"), ("D: Data", "D:\\")]
+else:  # only for testing the code off Windows
+    DRIVES = [("C: System", "/"), ("D: Data", "/no-such-drive")]
+
+ACTIVE_WINDOW = 15      # seconds: heavier reads run only while the page is open
+PROC_EVERY = 5          # seconds between "top apps by memory" scans
+DISK_EVERY = 30         # seconds between C:/D: size checks
+PING_EVERY = 2          # seconds between gateway pings
+INET_EVERY = 5          # seconds between internet checks
+ADB_EVERY = 5           # seconds between checks for a USB-connected Android phone
+BATTERY_HEALTH_EVERY = 600  # battery wear changes slowly: every 10 minutes
+INET_TARGETS = ("1.1.1.1", "8.8.8.8")   # Cloudflare and Google public DNS
+
+FRIENDLY = {
+    "chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firefox",
+    "ms-teams.exe": "Microsoft Teams", "teams.exe": "Microsoft Teams",
+    "outlook.exe": "Outlook", "olk.exe": "Outlook (new)", "winword.exe": "Word",
+    "excel.exe": "Excel", "powerpnt.exe": "PowerPoint", "onedrive.exe": "OneDrive",
+    "sqldeveloper64w.exe": "Oracle SQL Developer", "sqldeveloper.exe": "Oracle SQL Developer",
+    "claude.exe": "Claude", "code.exe": "VS Code", "explorer.exe": "File Explorer",
+    "msedgewebview2.exe": "Edge WebView2", "memory compression": "Memory Compression",
+    "memcompression": "Memory Compression", "svchost.exe": "Windows services (svchost)",
+    "searchhost.exe": "Windows Search", "msmpeng.exe": "Microsoft Defender",
+    "dwm.exe": "Desktop Window Manager",
+    "vmmem": "WSL / Virtual machine", "vmmemwsl": "WSL", "python.exe": "Python",
+    "pythonw.exe": "Python", "java.exe": "Java", "javaw.exe": "Java",
+}
+
+
+# ---------------------------------------------------------------- Windows helpers
+class Pdh:
+    """Windows performance counters through pdh.dll (no extra installs).
+    Used for live CPU clock, GPU usage and disk busy time."""
+    FMT_DOUBLE, FMT_NOCAP100 = 0x200, 0x8000
+    MORE_DATA = 0x800007D2
+
+    def __init__(self):
+        self.ok, self.c = False, {}
+        if not IS_WIN:
+            return
+        try:
+            d = self.d = ctypes.WinDLL("pdh.dll")
+            vp, ul = ctypes.c_void_p, ctypes.c_ulong
+            d.PdhOpenQueryW.argtypes = [ctypes.c_wchar_p, ctypes.c_size_t, ctypes.POINTER(vp)]
+            d.PdhAddEnglishCounterW.argtypes = [vp, ctypes.c_wchar_p, ctypes.c_size_t, ctypes.POINTER(vp)]
+            d.PdhCollectQueryData.argtypes = [vp]
+            d.PdhGetFormattedCounterValue.argtypes = [vp, ul, ctypes.POINTER(ul), ctypes.POINTER(_FMT)]
+            d.PdhGetFormattedCounterArrayW.argtypes = [vp, ul, ctypes.POINTER(ul), ctypes.POINTER(ul), vp]
+            for f in (d.PdhOpenQueryW, d.PdhAddEnglishCounterW, d.PdhCollectQueryData,
+                      d.PdhGetFormattedCounterValue, d.PdhGetFormattedCounterArrayW):
+                f.restype = ctypes.c_long
+            self.q = vp()
+            self.ok = d.PdhOpenQueryW(None, 0, ctypes.byref(self.q)) == 0
+        except Exception:
+            self.ok = False
+
+    def add(self, key, path):
+        if not self.ok:
+            return
+        h = ctypes.c_void_p()
+        try:
+            if self.d.PdhAddEnglishCounterW(self.q, path, 0, ctypes.byref(h)) == 0:
+                self.c[key] = h
+        except Exception:
+            pass
+
+    def collect(self):
+        if self.ok and self.c:
+            try:
+                self.d.PdhCollectQueryData(self.q)
+            except Exception:
+                pass
+
+    def value(self, key, nocap=False):
+        h = self.c.get(key)
+        if h is None:
+            return None
+        v = _FMT()
+        fmt = self.FMT_DOUBLE | (self.FMT_NOCAP100 if nocap else 0)
+        try:
+            if self.d.PdhGetFormattedCounterValue(h, fmt, None, ctypes.byref(v)) != 0:
+                return None
+        except Exception:
+            return None
+        return v.u.doubleValue if v.CStatus in (0, 1) else None
+
+    def items(self, key):
+        """Wildcard counter -> list of (instance name, value)."""
+        h = self.c.get(key)
+        if h is None:
+            return None
+        try:
+            for _ in range(3):  # instances can change between calls
+                size, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
+                r = self.d.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), None)
+                if (r & 0xFFFFFFFF) != self.MORE_DATA:
+                    return [] if r == 0 else None
+                buf = (ctypes.c_byte * size.value)()
+                r = self.d.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), buf)
+                if r == 0:
+                    arr = ctypes.cast(buf, ctypes.POINTER(_ITEM))
+                    return [(arr[i].szName or "", arr[i].FmtValue.u.doubleValue)
+                            for i in range(count.value) if arr[i].FmtValue.CStatus in (0, 1)]
+                if (r & 0xFFFFFFFF) != self.MORE_DATA:
+                    return None
+        except Exception:
+            return None
+        return None
+
+
+class _U(ctypes.Union):
+    _fields_ = [("longValue", ctypes.c_long), ("doubleValue", ctypes.c_double),
+                ("largeValue", ctypes.c_longlong), ("ptr", ctypes.c_void_p)]
+
+
+class _FMT(ctypes.Structure):
+    _fields_ = [("CStatus", ctypes.c_ulong), ("u", _U)]
+
+
+class _ITEM(ctypes.Structure):
+    _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", _FMT)]
+
+
+class _SPS(ctypes.Structure):
+    _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+
+
+class _ROUTE(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_ulong) for n in (
+        "dest", "mask", "policy", "nexthop", "ifindex", "type", "proto",
+        "age", "nexthopas", "m1", "m2", "m3", "m4", "m5")]
+
+
+def _ipv4_to_dword(ip):
+    return struct.unpack("<I", socket.inet_aton(ip))[0]
+
+
+def read_battery():
+    """Returns dict or None. Uses Windows' own charging flag so the state is real."""
+    if IS_WIN:
+        try:
+            s = _SPS()
+            if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+                return None
+            if s.BatteryFlag == 255 or s.BatteryLifePercent == 255:
+                return None
+            if s.BatteryFlag & 128:
+                return {"present": False}
+            plugged = s.ACLineStatus == 1
+            pct = int(s.BatteryLifePercent)
+            if plugged:
+                state = "Plugged in · charging" if s.BatteryFlag & 8 else (
+                    "Plugged in · full" if pct >= 100 else "Plugged in · not charging")
+            else:
+                left = s.BatteryLifeTime
+                state = "On battery" if left == 0xFFFFFFFF else \
+                    f"On battery · {left // 3600}h {left % 3600 // 60:02d}m left"
+            return {"present": True, "pct": pct, "state": state}
+        except Exception:
+            return None
+    try:
+        b = psutil.sensors_battery()
+    except Exception:
+        b = None
+    if b is None:
+        return None
+    return {"present": True, "pct": round(b.percent),
+            "state": "Plugged in" if b.power_plugged else "On battery"}
+
+
+def default_gateway():
+    if IS_WIN:
+        try:
+            row = _ROUTE()
+            r = ctypes.windll.iphlpapi.GetBestRoute(_ipv4_to_dword("8.8.8.8"), 0, ctypes.byref(row))
+            if r == 0 and row.nexthop:
+                return socket.inet_ntoa(struct.pack("<I", row.nexthop))
+        except Exception:
+            pass
+        return None
+    try:  # Linux, for testing
+        with open("/proc/net/route") as f:
+            for line in f.readlines()[1:]:
+                p = line.split()
+                if p[1] == "00000000" and int(p[3], 16) & 2:
+                    return socket.inet_ntoa(struct.pack("<I", int(p[2], 16)))
+    except Exception:
+        pass
+    return None
+
+
+class Pinger:
+    """ICMP echo via Windows IcmpSendEcho (no admin, no console window)."""
+
+    def __init__(self):
+        self.h = None
+        if not IS_WIN:
+            return
+        try:
+            d = self.d = ctypes.WinDLL("iphlpapi.dll")
+            d.IcmpCreateFile.restype = ctypes.c_void_p
+            d.IcmpSendEcho.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_char_p, ctypes.c_ushort,
+                                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+            d.IcmpSendEcho.restype = ctypes.c_ulong
+            h = d.IcmpCreateFile()
+            if h and h != ctypes.c_void_p(-1).value:
+                self.h = h
+        except Exception:
+            self.h = None
+
+    def ping(self, ip, timeout_ms=1000):
+        """Returns (ms or None, note)."""
+        if self.h is None:
+            return None, "not available"
+        try:
+            data = b"laptop-status"
+            buf = ctypes.create_string_buffer(256)
+            n = self.d.IcmpSendEcho(self.h, _ipv4_to_dword(ip), data, len(data), None, buf, 256, timeout_ms)
+            if n:
+                _addr, status, rtt = struct.unpack_from("<III", buf.raw)
+                if status == 0:
+                    return rtt, "ok"
+            return None, "no reply"
+        except Exception:
+            return None, "not available"
+
+
+def primary_interface():
+    """Interface used for the default route: (name, ip) or (None, None)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))  # UDP connect sends nothing; it only picks a route
+        ip = s.getsockname()[0]
+        s.close()
+    except OSError:
+        return None, None
+    try:
+        for name, addrs in psutil.net_if_addrs().items():
+            for a in addrs:
+                if a.family == socket.AF_INET and a.address == ip:
+                    return name, ip
+    except Exception:
+        pass
+    return None, ip
+
+
+def os_label():
+    if IS_WIN:
+        try:
+            b = sys.getwindowsversion().build
+            return "Windows 11" if b >= 22000 else "Windows 10"
+        except Exception:
+            return "Windows"
+    return sys.platform.capitalize() + " (test mode)"
+
+
+# ---------------------------------------------------------------- RAM modules (SMBIOS)
+MEM_TYPES = {0x12: "DDR", 0x13: "DDR2", 0x18: "DDR3", 0x1A: "DDR4", 0x1B: "LPDDR", 0x1C: "LPDDR2",
+             0x1D: "LPDDR3", 0x1E: "LPDDR4", 0x20: "HBM", 0x21: "HBM2", 0x22: "DDR5", 0x23: "LPDDR5",
+             0x24: "HBM3"}
+NOT_RAM = {0x09, 0x0A, 0x0B, 0x0C}   # flash, EEPROM, FEPROM, EPROM entries are not RAM
+
+
+def read_smbios_table():
+    """The machine's SMBIOS table (hardware inventory), or None. No admin needed."""
+    if IS_WIN:
+        try:
+            k = ctypes.windll.kernel32
+            k.GetSystemFirmwareTable.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+            k.GetSystemFirmwareTable.restype = ctypes.c_uint32
+            sig = struct.unpack(">I", b"RSMB")[0]
+            n = k.GetSystemFirmwareTable(sig, 0, None, 0)
+            if not n:
+                return None
+            buf = ctypes.create_string_buffer(n)
+            if k.GetSystemFirmwareTable(sig, 0, buf, n) != n:
+                return None
+            raw = buf.raw
+            length = struct.unpack_from("<I", raw, 4)[0]
+            return raw[8:8 + length]
+        except Exception:
+            return None
+    try:  # Linux, for testing
+        with open("/sys/firmware/dmi/tables/DMI", "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def parse_memory(table):
+    """SMBIOS type 17 (memory device) entries -> {"slots": n, "modules": [...]} or None."""
+    if not table:
+        return None
+    i, devices = 0, []
+    while i + 4 <= len(table):
+        t, ln = table[i], table[i + 1]
+        if ln < 4 or i + ln > len(table):
+            break
+        fmt = table[i:i + ln]
+        end = table.find(b"\x00\x00", i + ln)
+        if end < 0:
+            break
+        block = table[i + ln:end]
+        strings = block.split(b"\x00") if block else []
+
+        def text(off):
+            if off >= ln or fmt[off] == 0 or fmt[off] > len(strings):
+                return ""
+            return strings[fmt[off] - 1].decode("ascii", "replace").strip()
+
+        if t == 17 and ln >= 0x15 and fmt[0x12] not in NOT_RAM:
+            raw = struct.unpack_from("<H", fmt, 0x0C)[0]
+            if raw == 0:
+                mb = 0                                     # empty slot
+            elif raw == 0xFFFF:
+                mb = None                                  # unknown
+            elif raw == 0x7FFF and ln >= 0x20:
+                mb = struct.unpack_from("<I", fmt, 0x1C)[0] & 0x7FFFFFFF
+            elif raw & 0x8000:
+                mb = (raw & 0x7FFF) // 1024                # size given in KB
+            else:
+                mb = raw
+            speed = None
+            if ln >= 0x22:                                 # configured (actual running) speed
+                cs = struct.unpack_from("<H", fmt, 0x20)[0]
+                speed = cs if cs not in (0, 0xFFFF) else None
+            if speed is None and ln >= 0x17:
+                sp = struct.unpack_from("<H", fmt, 0x15)[0]
+                speed = sp if sp not in (0, 0xFFFF) else None
+            devices.append({"slot": text(0x10), "mb": mb, "type": MEM_TYPES.get(fmt[0x12]),
+                            "speed": speed, "maker": text(0x17), "part": text(0x1A)})
+        if t == 127:
+            break
+        i = end + 2
+    if not devices:
+        return None
+    return {"slots": len(devices), "modules": devices}
+
+
+# ---------------------------------------------------------------- battery health
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16), ("Data3", ctypes.c_uint16),
+                ("Data4", ctypes.c_ubyte * 8)]
+
+
+class _SPDID(ctypes.Structure):   # SP_DEVICE_INTERFACE_DATA
+    _fields_ = [("cbSize", ctypes.c_uint32), ("InterfaceClassGuid", _GUID), ("Flags", ctypes.c_uint32),
+                ("Reserved", ctypes.c_size_t)]
+
+
+class _BQI(ctypes.Structure):     # BATTERY_QUERY_INFORMATION
+    _fields_ = [("BatteryTag", ctypes.c_uint32), ("InformationLevel", ctypes.c_int32), ("AtRate", ctypes.c_int32)]
+
+
+class _BI(ctypes.Structure):      # BATTERY_INFORMATION
+    _fields_ = [("Capabilities", ctypes.c_uint32), ("Technology", ctypes.c_ubyte), ("Reserved", ctypes.c_ubyte * 3),
+                ("Chemistry", ctypes.c_ubyte * 4), ("DesignedCapacity", ctypes.c_uint32),
+                ("FullChargedCapacity", ctypes.c_uint32), ("DefaultAlert1", ctypes.c_uint32),
+                ("DefaultAlert2", ctypes.c_uint32), ("CriticalBias", ctypes.c_uint32), ("CycleCount", ctypes.c_uint32)]
+
+
+IOCTL_BATTERY_QUERY_TAG, IOCTL_BATTERY_QUERY_INFORMATION = 0x294040, 0x294044
+BATTERY_CAPACITY_RELATIVE = 0x40000000
+
+
+def battery_health_from(bi):
+    """BATTERY_INFORMATION -> dict, or None when capacities are missing or relative."""
+    if bi.Capabilities & BATTERY_CAPACITY_RELATIVE or not bi.DesignedCapacity or not bi.FullChargedCapacity:
+        return None
+    return {"health_pct": round(bi.FullChargedCapacity * 100 / bi.DesignedCapacity),
+            "design_mwh": int(bi.DesignedCapacity), "full_mwh": int(bi.FullChargedCapacity),
+            "cycles": int(bi.CycleCount) or None}      # 0 = the battery doesn't report cycles
+
+
+def read_battery_health():
+    """Design vs full-charge capacity and cycle count from the battery driver. No admin needed."""
+    if not IS_WIN:
+        return None
+    try:
+        sa = ctypes.WinDLL("setupapi.dll")
+        k32 = ctypes.WinDLL("kernel32.dll")
+        vp, u32 = ctypes.c_void_p, ctypes.c_uint32
+        sa.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(_GUID), ctypes.c_wchar_p, vp, u32]
+        sa.SetupDiGetClassDevsW.restype = vp
+        sa.SetupDiEnumDeviceInterfaces.argtypes = [vp, vp, ctypes.POINTER(_GUID), u32, ctypes.POINTER(_SPDID)]
+        sa.SetupDiGetDeviceInterfaceDetailW.argtypes = [vp, ctypes.POINTER(_SPDID), vp, u32, ctypes.POINTER(u32), vp]
+        sa.SetupDiDestroyDeviceInfoList.argtypes = [vp]
+        k32.CreateFileW.argtypes = [ctypes.c_wchar_p, u32, u32, vp, u32, u32, vp]
+        k32.CreateFileW.restype = vp
+        k32.DeviceIoControl.argtypes = [vp, u32, vp, u32, vp, u32, ctypes.POINTER(u32), vp]
+        k32.CloseHandle.argtypes = [vp]
+        invalid = ctypes.c_void_p(-1).value
+        guid = _GUID(0x72631E54, 0x78A4, 0x11D0, (ctypes.c_ubyte * 8)(0xBC, 0xF7, 0x00, 0xAA, 0x00, 0xB7, 0xB3, 0x2A))
+        hdev = sa.SetupDiGetClassDevsW(ctypes.byref(guid), None, None, 0x02 | 0x10)  # present, interfaces
+        if not hdev or hdev == invalid:
+            return None
+        try:
+            for idx in range(4):
+                did = _SPDID()
+                did.cbSize = ctypes.sizeof(_SPDID)
+                if not sa.SetupDiEnumDeviceInterfaces(hdev, None, ctypes.byref(guid), idx, ctypes.byref(did)):
+                    break
+                need = u32(0)
+                sa.SetupDiGetDeviceInterfaceDetailW(hdev, ctypes.byref(did), None, 0, ctypes.byref(need), None)
+                if not need.value:
+                    continue
+                buf = ctypes.create_string_buffer(need.value)
+                struct.pack_into("<I", buf, 0, 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6)
+                if not sa.SetupDiGetDeviceInterfaceDetailW(hdev, ctypes.byref(did), buf, need, None, None):
+                    continue
+                path = ctypes.wstring_at(ctypes.addressof(buf) + 4)
+                h = k32.CreateFileW(path, 0xC0000000, 3, None, 3, 0x80, None)   # read/write, shared, existing
+                if not h or h == invalid:
+                    continue
+                try:
+                    wait, tag, ret = u32(0), u32(0), u32(0)
+                    if not k32.DeviceIoControl(h, IOCTL_BATTERY_QUERY_TAG, ctypes.byref(wait), 4,
+                                               ctypes.byref(tag), 4, ctypes.byref(ret), None) or not tag.value:
+                        continue
+                    q, bi = _BQI(tag.value, 0, 0), _BI()    # level 0 = BatteryInformation
+                    if k32.DeviceIoControl(h, IOCTL_BATTERY_QUERY_INFORMATION, ctypes.byref(q), ctypes.sizeof(q),
+                                           ctypes.byref(bi), ctypes.sizeof(bi), ctypes.byref(ret), None):
+                        return battery_health_from(bi)
+                finally:
+                    k32.CloseHandle(h)
+        finally:
+            sa.SetupDiDestroyDeviceInfoList(hdev)
+    except Exception:
+        return None
+    return None
+
+
+# ---------------------------------------------------------------- Android phone over USB
+def find_adb():
+    """adb.exe from Google's Platform Tools: a 'platform-tools' folder next to app.py, or on PATH."""
+    for name in ("adb.exe", "adb"):
+        c = os.path.join(CONFIG_DIR, "platform-tools", name)
+        if os.path.isfile(c):
+            return c
+    return shutil.which("adb")
+
+
+def _quiet_run(cmd, timeout=8):
+    kw = {"capture_output": True, "text": True, "timeout": timeout}
+    if IS_WIN:
+        kw["creationflags"] = 0x08000000   # CREATE_NO_WINDOW: no console flashing
+    return subprocess.run(cmd, **kw)
+
+
+class PhoneLink:
+    """Makes http://127.0.0.1:8765 on a USB-connected Android phone reach this laptop's page
+    ("adb reverse"). Traffic stays on the USB cable; nothing listens on the network."""
+
+    def __init__(self):
+        self.adb = find_adb()
+        self.linked = set()
+        self.state = "no adb" if not self.adb else "no phone"
+
+    def run(self):
+        while self.adb:
+            try:
+                lines = _quiet_run([self.adb, "devices"]).stdout.splitlines()[1:]
+                ready = {l.split("\t")[0] for l in lines if l.strip().endswith("\tdevice")}
+                waiting = any(l.strip().endswith("\tunauthorized") for l in lines)
+                for sn in ready - self.linked:
+                    if _quiet_run([self.adb, "-s", sn, "reverse", f"tcp:{PORT}", f"tcp:{PORT}"]).returncode == 0:
+                        self.linked.add(sn)
+                self.linked &= ready
+                self.state = ("connected" if self.linked else
+                              "tap Allow on the phone" if waiting else "no phone")
+            except Exception:
+                self.state = "adb error"
+            time.sleep(ADB_EVERY)
+
+
+PHONE = None
+
+
+# ---------------------------------------------------------------- sampler
+class Sampler:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.last_poll = 0.0
+        self.snapshot = {"ok": False}
+        self.hist = deque(maxlen=60)
+        self.me = psutil.Process()
+        self.ncpu = psutil.cpu_count() or 1
+        self.pdh = Pdh()
+        # Same counters Task Manager uses on Windows 10/11 (utility = busy time scaled by clock speed)
+        self.pdh.add("util", r"\Processor Information(_Total)\% Processor Utility")
+        self.pdh.add("util_each", r"\Processor Information(*)\% Processor Utility")
+        self.pdh.add("perf", r"\Processor Information(_Total)\% Processor Performance")
+        self.pdh.add("freq", r"\Processor Information(_Total)\Processor Frequency")
+        self.pdh.add("gpu", r"\GPU Engine(*)\Utilization Percentage")
+        self.pdh.add("idle", r"\PhysicalDisk(_Total)\% Idle Time")
+        self.pinger = Pinger()
+        self.inet_pinger = Pinger()      # own handle: the internet check runs on its own thread
+        self.iface, self.ip, self.gw = None, None, None
+        self.ping_ms, self.ping_note = None, "not available"
+        self.inet_ms, self.inet_note = None, "not checked yet"
+        self.memory = parse_memory(read_smbios_table())   # hardware: read once
+        self.bat_health, self._t_bat = None, 0.0
+        self.top, self.disks = None, [None] * len(DRIVES)
+        self._t_proc = self._t_disk = 0.0
+        self._net_prev = self._disk_prev = None
+        psutil.cpu_percent(percpu=True)
+        self.me.cpu_percent()
+        self.pdh.collect()
+
+    def active(self):
+        return time.time() - self.last_poll < ACTIVE_WINDOW
+
+    # --- slow reads
+    def _top_apps(self):
+        groups = {}
+        for p in psutil.process_iter(["pid", "name", "memory_info"]):
+            try:
+                info = p.info
+                if info["pid"] == 0 or not info["name"] or info["memory_info"] is None:
+                    continue
+                key = info["name"].lower()
+                g = groups.setdefault(key, [0, 0, info["name"]])
+                g[0] += info["memory_info"].rss
+                g[1] += 1
+            except Exception:
+                continue
+        out = []
+        for key, (rss, n, raw) in sorted(groups.items(), key=lambda kv: -kv[1][0])[:5]:
+            name = FRIENDLY.get(key, raw[:-4] if raw.lower().endswith(".exe") else raw)
+            out.append({"name": name, "procs": n, "gb": round(rss / 1024 ** 3, 2)})
+        return out
+
+    def _disk_sizes(self):
+        res = []
+        for label, path in DRIVES:
+            try:
+                u = psutil.disk_usage(path)
+                res.append({"label": label, "used_gb": round(u.used / 1e9), "total_gb": round(u.total / 1e9),
+                            "pct": round(u.percent, 1)})
+            except Exception:
+                res.append({"label": label, "used_gb": None, "total_gb": None, "pct": None})
+        return res
+
+    # --- 1-second loop
+    def tick(self, dt):
+        now = time.time()
+        act = self.active()
+        self.pdh.collect()
+
+        per = psutil.cpu_percent(percpu=True)      # fallback: classic "% Processor Time"
+        total = round(sum(per) / len(per), 1) if per else None
+        util = self.pdh.value("util", nocap=True)
+        if util is not None:                         # match Task Manager (capped at 100 like it)
+            total = round(min(100.0, util), 1)
+            each = self.pdh.items("util_each") or []
+            cores = []
+            for name, v in each:
+                g, _, c = name.partition(",")
+                if g.isdigit() and c.isdigit():          # skip "_Total" and "0,_Total"
+                    cores.append(((int(g), int(c)), round(min(100.0, v), 1)))
+            if len(cores) == len(per):
+                per = [v for _, v in sorted(cores)]
+
+        mhz = None
+        perf, freq = self.pdh.value("perf", nocap=True), self.pdh.value("freq")
+        if perf is not None and freq:
+            mhz = round(freq * perf / 100)
+
+        # network: speed of the interface that carries the default route
+        dn = up = None
+        try:
+            nics = psutil.net_io_counters(pernic=True)
+            if self.iface and self.iface in nics:
+                c = nics[self.iface]
+                cur = (self.iface, c.bytes_recv, c.bytes_sent)
+            else:
+                rx = sum(v.bytes_recv for k, v in nics.items() if "loopback" not in k.lower() and k != "lo")
+                tx = sum(v.bytes_sent for k, v in nics.items() if "loopback" not in k.lower() and k != "lo")
+                cur = ("*", rx, tx)
+            p = self._net_prev
+            if p and p[0] == cur[0] and dt > 0:
+                dn = max(0.0, (cur[1] - p[1]) * 8 / 1e6 / dt)
+                up = max(0.0, (cur[2] - p[2]) * 8 / 1e6 / dt)
+            self._net_prev = cur
+        except Exception:
+            self._net_prev = None
+        self.hist.append([round(dn, 2) if dn is not None else None, round(up, 2) if up is not None else None])
+
+        # disk activity
+        rd = wr = None
+        try:
+            io = psutil.disk_io_counters()
+            if io is not None:
+                if self._disk_prev and dt > 0:
+                    rd = max(0.0, (io.read_bytes - self._disk_prev[0]) / 1e6 / dt)
+                    wr = max(0.0, (io.write_bytes - self._disk_prev[1]) / 1e6 / dt)
+                self._disk_prev = (io.read_bytes, io.write_bytes)
+        except Exception:
+            self._disk_prev = None
+        idle = self.pdh.value("idle")
+        busy = None if idle is None else round(max(0.0, min(100.0, 100 - idle)))
+
+        # GPU: same rule as Task Manager - busiest engine type
+        gpu = None
+        items = self.pdh.items("gpu")
+        if items is not None:
+            by_type = {}
+            for name, v in items:
+                t = name.rsplit("engtype_", 1)[-1] if "engtype_" in name else "other"
+                by_type[t] = by_type.get(t, 0.0) + v
+            gpu = round(min(100.0, max(by_type.values())), 1) if by_type else 0.0
+
+        if act and now - self._t_proc >= PROC_EVERY:
+            self._t_proc = now
+            try:
+                self.top = self._top_apps()
+            except Exception:
+                self.top = None
+        if act and now - self._t_bat >= BATTERY_HEALTH_EVERY:
+            self._t_bat = now
+            self.bat_health = read_battery_health()
+        if act and now - self._t_disk >= DISK_EVERY:
+            self._t_disk = now
+            self.disks = self._disk_sizes()
+
+        try:
+            vm = psutil.virtual_memory()
+            ram = {"used_gb": round((vm.total - vm.available) / 1024 ** 3, 1),
+                   "total_gb": round(vm.total / 1024 ** 3, 1), "pct": round(vm.percent, 1)}
+        except Exception:
+            ram = {"used_gb": None, "total_gb": None, "pct": None}
+        ram["top"] = self.top
+        ram["hw"] = self.memory
+
+        try:
+            nproc = len(psutil.pids())
+        except Exception:
+            nproc = None
+        try:
+            uptime = int(time.time() - psutil.boot_time())
+        except Exception:
+            uptime = None
+
+        try:
+            me_cpu = round(self.me.cpu_percent() / self.ncpu, 2)
+            me_mb = round(self.me.memory_info().rss / 1024 ** 2)
+        except Exception:
+            me_cpu = me_mb = None
+
+        snap = {
+            "ok": True, "version": VERSION, "ts": now, "host": socket.gethostname(), "os": os_label(),
+            "cpu": {"total": total, "per": per, "threads": len(per) if per else None,
+                    "mhz": mhz, "procs": nproc, "temp": None},
+            "uptime_s": uptime,
+            "ram": ram,
+            "net": {"iface": self.iface, "ip": self.ip,
+                    "dn": None if dn is None else round(dn, 2), "up": None if up is None else round(up, 2),
+                    "hist": list(self.hist), "gw": self.gw, "ping_ms": self.ping_ms, "ping_note": self.ping_note,
+                    "inet_ms": self.inet_ms, "inet_note": self.inet_note},
+            "disks": self.disks,
+            "disk_io": {"read_mbs": None if rd is None else round(rd, 1),
+                        "write_mbs": None if wr is None else round(wr, 1), "busy_pct": busy},
+            "battery": self._battery(act),
+            "gpu": None if gpu is None else {"pct": gpu},
+            "self": {"cpu": me_cpu, "ram_mb": me_mb},
+            "phone": {"state": PHONE.state if PHONE else "no adb"},
+        }
+        with self.lock:
+            self.snapshot = snap
+
+    def _battery(self, act):
+        b = read_battery() if act else self.snapshot.get("battery")
+        if b and b.get("present"):
+            b = dict(b, health=self.bat_health)
+        return b
+
+    def run_inet(self):
+        """Internet reachability every 5 s while the page is open: ICMP ping first; if a
+        firewall blocks ping, a plain TCP connection to port 443 shows whether the internet answers."""
+        while True:
+            if self.active():
+                ms, note = None, "no reply"
+                if self.iface is None and self.ip is None:
+                    note = "not connected"
+                else:
+                    for target in INET_TARGETS:
+                        ms, n = self.inet_pinger.ping(target, timeout_ms=1500)
+                        if ms is not None:
+                            note = "ok"
+                            break
+                    if ms is None:
+                        t0 = time.perf_counter()
+                        try:
+                            with socket.create_connection((INET_TARGETS[0], 443), timeout=2):
+                                ms, note = round((time.perf_counter() - t0) * 1000), "ok (tcp)"
+                        except OSError:
+                            pass
+                self.inet_ms, self.inet_note = ms, note
+            time.sleep(INET_EVERY)
+
+    def run(self):
+        prev = time.monotonic()
+        while True:
+            time.sleep(max(0.05, 1.0 - (time.monotonic() - prev) % 1.0))
+            now = time.monotonic()
+            try:
+                self.tick(now - prev)
+            except Exception as e:  # never let the loop die
+                print("sampler error:", e, file=sys.stderr)
+            prev = now
+
+    def run_net(self):
+        """Interface/gateway refresh every 30 s; gateway ping every 2 s while the page is open."""
+        last_iface = 0.0
+        while True:
+            now = time.time()
+            if now - last_iface >= 30 or self.iface is None:
+                last_iface = now
+                self.iface, self.ip = primary_interface()
+                self.gw = default_gateway()
+            if self.active() and self.gw:
+                self.ping_ms, self.ping_note = self.pinger.ping(self.gw)
+            elif not self.gw:
+                self.ping_ms, self.ping_note = None, "no gateway"
+            time.sleep(PING_EVERY)
+
+    def get(self):
+        self.last_poll = time.time()
+        with self.lock:
+            return self.snapshot
+
+
+# ---------------------------------------------------------------- web server
+def load_page():
+    with open(os.path.join(BASE_DIR, "index.html"), "rb") as f:
+        return f.read()
+
+
+class Handler(BaseHTTPRequestHandler):
+    sampler = None
+    page = b""
+
+    def _send(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        # Reject requests that don't address us by our local name (blocks DNS-rebinding tricks)
+        if self.headers.get("Host", "") not in ALLOWED_HOSTS:
+            return self._send(403, b"forbidden", "text/plain")
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            return self._send(200, self.page, "text/html; charset=utf-8")
+        if path == "/api/status":
+            body = json.dumps(self.sampler.get(), separators=(",", ":")).encode()
+            return self._send(200, body, "application/json")
+        if path == "/favicon.ico":
+            return self._send(204, b"", "image/x-icon")
+        return self._send(404, b"not found", "text/plain")
+
+    def log_message(self, *args):
+        pass  # keep the console quiet
+
+
+def main():
+    open_browser = "--no-browser" not in sys.argv
+    url = f"http://{HOST}:{PORT}/"
+    try:
+        Handler.page = load_page()
+    except OSError:
+        print("index.html not found next to app.py")
+        sys.exit(1)
+    try:
+        server = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError:
+        print(f"Port {PORT} is already in use - the status screen is probably already running.")
+        if open_browser:
+            webbrowser.open(url)
+        sys.exit(0)
+    server.daemon_threads = True
+    s = Handler.sampler = Sampler()
+    threading.Thread(target=s.run, daemon=True).start()
+    threading.Thread(target=s.run_net, daemon=True).start()
+    threading.Thread(target=s.run_inet, daemon=True).start()
+    global PHONE
+    PHONE = PhoneLink()
+    if PHONE.adb:
+        threading.Thread(target=PHONE.run, daemon=True).start()
+    print(f"Laptop status screen v{VERSION} running at {url}  (Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        print("Stopped.")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

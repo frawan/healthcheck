@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Laptop Status</title>
+<style>
+:root{--bg:#060a17;--panel:rgba(13,21,48,.78);--line:#1d2a52;--fg:#e8eeff;--mut:#8f9cc4;--cy:#22d3ee;--up:#34d399;--down:#fb5a77;--warn:#fbbf24;--vi:#a78bfa}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#03060f;color:var(--fg);font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;overflow:hidden}
+#wrap{position:fixed;inset:0;overflow:hidden}
+#stage{width:1280px;height:720px;position:absolute;left:50%;top:50%;transform-origin:center;background:radial-gradient(90% 80% at 30% 40%,#12204a 0%,#081029 50%,var(--bg) 100%);border-radius:18px;overflow:hidden;padding:22px 26px;display:grid;grid-template-columns:400px 1fr 340px;grid-template-rows:54px 1fr 1fr;gap:16px}
+.hdr{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between}
+.brand{font-size:15px;font-weight:700;letter-spacing:.18em;color:var(--cy)}
+.brand small{display:block;font-size:11px;letter-spacing:.12em;color:var(--mut);font-weight:600;margin-top:3px}
+.mock{font-size:10px;font-weight:700;letter-spacing:.1em;color:#0b1020;background:var(--mut);border-radius:4px;padding:3px 8px}
+.mock.live{background:var(--up)}.mock.off{background:var(--down)}
+.selfst{font-size:11px;color:var(--mut);font-variant-numeric:tabular-nums;letter-spacing:.04em}
+.clk{text-align:right}
+.clk b{font-size:34px;font-weight:700;letter-spacing:.04em;font-variant-numeric:tabular-nums;line-height:1}
+.clk div{font-size:11px;color:var(--mut);letter-spacing:.12em;font-weight:700;margin-top:4px}
+.p{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;position:relative;overflow:hidden;min-width:0}
+.p h3{margin:0 0 8px;font-size:11px;letter-spacing:.18em;color:var(--mut);font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.p h3 em{font-style:normal;color:var(--fg);letter-spacing:.04em;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cpu{grid-row:2/4;display:flex;flex-direction:column;align-items:center;justify-content:space-between}
+.cpu svg.r{width:300px;height:300px;overflow:visible;margin-top:2px}
+.spin{transform-origin:150px 150px;animation:spin 40s linear infinite}
+.spinr{transform-origin:150px 150px;animation:spin 70s linear infinite reverse}
+.cores{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px;width:100%;height:120px;align-items:end;margin-top:8px}
+.cores div{background:#1d2a52;border-radius:4px;height:100%;position:relative;overflow:hidden}
+.cores div i{position:absolute;left:0;right:0;bottom:0;background:var(--cy);border-radius:4px;transition:height .6s}
+.kv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%;margin-top:14px}
+.kv div{background:#0a1433;border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-height:52px}
+.kv span{display:block;font-size:10px;letter-spacing:.14em;color:var(--mut);font-weight:700}
+.kv b{font-size:20px;font-variant-numeric:tabular-nums}
+.kv b small{font-size:12px;color:var(--mut);font-weight:600}
+.na{font-size:13px!important;color:var(--mut)!important;font-weight:600!important;letter-spacing:0!important}
+.ram{display:flex;gap:16px;align-items:center}
+.ram svg{width:170px;height:170px;flex:none}
+.ram .side{flex:1;min-width:0}
+.ramhw{font-size:12px;color:var(--mut);margin:-2px 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bat .health{font-size:12px;color:var(--mut);display:block;margin-top:2px}
+.bat .health b{font-size:12px;font-weight:700}
+body.phone #wrap{position:static;overflow:visible}
+body.phone #stage{position:relative;left:auto;top:auto}
+body.phone #stage{width:auto;height:auto;border-radius:0;padding:14px;grid-template-columns:1fr;grid-template-rows:auto;gap:12px}
+body.phone .p,body.phone .grid2{grid-column:auto!important;grid-row:auto!important}
+body.phone .grid2{grid-template-columns:1fr;gap:12px}
+body.phone .hdr{flex-wrap:wrap;gap:8px}
+body.phone .hdr>div:first-child{flex-wrap:wrap;gap:8px!important}
+body.phone .clk b{font-size:26px}
+body.phone .cpu svg.r{width:240px;height:240px}
+body.phone .cores{height:80px}
+body.phone .ram{flex-direction:column;align-items:stretch}
+body.phone .ram svg{align-self:center;width:150px;height:150px}
+body.phone .foot{position:static;text-align:right;margin-top:4px}
+.net svg{height:300px!important}
+body.phone .net svg{height:140px!important}
+.foot{position:absolute;right:26px;bottom:4px;font-size:10px;letter-spacing:.08em;color:var(--mut);opacity:.75}
+.warnbox{margin-top:10px;font-size:13px;color:var(--warn);font-weight:600;line-height:1.35;min-height:18px}
+.procs{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+.procs td{padding:4px 0;border-bottom:1px solid #16224a;white-space:nowrap}
+.procs td.n{overflow:hidden;text-overflow:ellipsis}
+.procs td.n small{color:var(--mut)}
+.procs td.v{text-align:right;font-variant-numeric:tabular-nums;color:var(--mut);width:70px}
+.bar{height:6px;background:#1d2a52;border-radius:3px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;border-radius:3px;transition:width .6s;width:0}
+.net .spd{display:flex;gap:18px}
+.net .spd div{flex:1}
+.net .spd span{font-size:10px;letter-spacing:.14em;color:var(--mut);font-weight:700}
+.net .spd b{display:block;font-size:30px;font-variant-numeric:tabular-nums;line-height:1.1}
+.net .spd b small{font-size:13px;color:var(--mut);font-weight:600}
+.net svg{width:100%;height:110px;margin-top:6px;display:block}
+.net .meta{font-size:12px;color:var(--mut);margin-top:4px}
+.disk .row{margin-bottom:22px}
+.disk .row .l{display:flex;justify-content:space-between;font-size:13px;gap:6px}
+.disk .row .l b{font-weight:600;white-space:nowrap}
+.disk .row .l span{color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bat{display:flex;align-items:center;gap:12px;margin-top:6px}
+.bat .cell{width:74px;height:32px;border:2px solid var(--mut);border-radius:6px;padding:3px;position:relative;flex:none}
+.bat .cell:after{content:"";position:absolute;right:-7px;top:9px;width:4px;height:10px;background:var(--mut);border-radius:0 2px 2px 0}
+.bat .cell i{display:block;height:100%;border-radius:3px;background:var(--up);width:0}
+.bat b{font-size:24px}
+.bat span{font-size:12px;color:var(--mut);display:block}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;grid-row:3}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes blink{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.spin,.spinr,.ns .sq i.d{animation:none}}
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage">
+ <div class="hdr">
+  <div style="display:flex;align-items:center;gap:18px">
+   <div class="brand"><span id="hostname">LAPTOP STATUS</span><small id="sub">LAPTOP STATUS</small></div>
+   <span class="mock" id="badge">CONNECTING…</span>
+   <span class="selfst" id="selfst"></span>
+  </div>
+  <div class="clk"><b id="clk">00:00:00</b><div id="dt"></div></div>
+ </div>
+
+ <div class="p cpu">
+  <h3 style="width:100%"><span>PROCESSOR</span><em id="cpuhdr"></em></h3>
+  <svg class="r" viewBox="0 0 300 300" id="cpusvg" role="img" aria-label="CPU usage">
+   <circle cx="150" cy="150" r="144" fill="none" stroke="#1d2a52" stroke-width="1"/>
+   <g class="spin"><circle cx="150" cy="150" r="138" fill="none" stroke="var(--cy)" stroke-opacity=".35" stroke-width="2" stroke-dasharray="2 10"/></g>
+   <path id="cpubg" fill="none" stroke="#1d2a52" stroke-width="20" stroke-linecap="round"/>
+   <path id="cpuarc" fill="none" stroke="var(--cy)" stroke-width="20" stroke-linecap="round"/>
+   <g class="spinr"><circle cx="150" cy="150" r="94" fill="none" stroke="var(--cy)" stroke-opacity=".45" stroke-width="3" stroke-dasharray="50 16 8 16"/></g>
+   <circle cx="150" cy="150" r="82" fill="#0a1433" stroke="#22d3ee33" stroke-width="1.5"/>
+   <text x="150" y="128" text-anchor="middle" font-size="12" letter-spacing="3" font-weight="700" fill="#8f9cc4">CPU</text>
+   <text id="cpupct" x="150" y="176" text-anchor="middle" font-size="58" font-weight="700" fill="#e8eeff"></text>
+  </svg>
+  <div class="cores" id="cores"></div>
+  <div class="kv">
+   <div><span>TEMP</span><b id="tmp"></b></div>
+   <div><span>PROCESSES</span><b id="prc"></b></div>
+   <div><span>UPTIME</span><b id="upt"></b></div>
+  </div>
+ </div>
+
+ <div class="p ram" style="grid-column:2;grid-row:2">
+  <svg viewBox="0 0 170 170" id="ramsvg" role="img" aria-label="Memory usage">
+   <path id="rambg" fill="none" stroke="#1d2a52" stroke-width="16" stroke-linecap="round"/>
+   <path id="ramarc" fill="none" stroke="var(--cy)" stroke-width="16" stroke-linecap="round"/>
+   <text id="rampct" x="85" y="84" text-anchor="middle" font-size="38" font-weight="700" fill="#e8eeff"></text>
+   <text x="85" y="108" text-anchor="middle" font-size="11" letter-spacing="2" font-weight="700" fill="#8f9cc4">RAM</text>
+  </svg>
+  <div class="side">
+   <h3><span>MEMORY</span><em id="ramtxt"></em></h3>
+   <div class="ramhw" id="ramhw"></div>
+   <table class="procs" id="procs"></table>
+   <div class="warnbox" id="ramwarn"></div>
+  </div>
+ </div>
+
+ <div class="p net" style="grid-column:3;grid-row:2/4">
+  <h3><span>NETWORK</span><em id="nethdr"></em></h3>
+  <div class="spd">
+   <div><span>DOWNLOAD</span><b id="dn"></b></div>
+   <div><span>UPLOAD</span><b id="upl"></b></div>
+  </div>
+  <svg viewBox="0 0 300 110" preserveAspectRatio="none" id="nsvg" aria-hidden="true"></svg>
+  <div class="meta">60 s · gateway <b id="gw" style="color:var(--fg)"></b> · internet <b id="inet" style="color:var(--fg)"></b></div>
+ </div>
+
+ <div class="grid2" style="grid-column:2">
+  <div class="p disk">
+   <h3><span>STORAGE</span></h3>
+   <div class="row"><div class="l"><b id="d0l">C: System</b><span id="d0"></span></div><div class="bar"><i id="d0b"></i></div></div>
+   <div class="row"><div class="l"><b id="d1l">D: Data</b><span id="d1"></span></div><div class="bar"><i id="d1b"></i></div></div>
+   <div class="row" style="margin:0"><div class="l"><b>Disk activity</b><span id="dio"></span></div><div class="bar"><i id="dbar" style="background:var(--cy)"></i></div></div>
+  </div>
+  <div class="p">
+   <h3><span>BATTERY</span></h3>
+   <div class="bat"><div class="cell"><i id="bcell"></i></div><div><b id="bat"></b><span id="batst"></span><span class="health" id="bathealth"></span></div></div>
+   <h3 style="margin-top:16px"><span>GRAPHICS</span><em id="gpct"></em></h3>
+   <div style="font-size:13px">Integrated graphics</div>
+   <div class="bar"><i id="gbar" style="background:var(--vi)"></i></div>
+  </div>
+ </div>
+
+ </div>
+  <div class="foot" id="foot">LAPTOP STATUS</div>
+</div></div>
+<script>
+var NA='<span class="na">not available</span>';
+function $(id){return document.getElementById(id)}
+function arc(cx,cy,r,a0,a1){var p=function(a){a=(a-90)*Math.PI/180;return [cx+r*Math.cos(a),cy+r*Math.sin(a)]};var s=p(a0),e=p(a1);return 'M'+s[0].toFixed(2)+' '+s[1].toFixed(2)+' A'+r+' '+r+' 0 '+((a1-a0)>180?1:0)+' 1 '+e[0].toFixed(2)+' '+e[1].toFixed(2)}
+function lvl(p,w,d){return p>=d?'var(--down)':p>=w?'var(--warn)':'var(--cy)'}
+function pad(x){return (x<10?'0':'')+x}
+function num(v){return typeof v==='number'&&isFinite(v)}
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function mb(v){return v<10?v.toFixed(1):Math.round(v)}
+
+$('cpubg').setAttribute('d',arc(150,150,118,-135,135));
+$('rambg').setAttribute('d',arc(85,85,68,-135,135));
+
+function gauge(id,pid,cx,r,p,w,d,big,small){
+ var a=$(id),t=$(pid);
+ if(!num(p)){a.setAttribute('d','');t.innerHTML='<tspan font-size="'+small+'" fill="#8f9cc4">n/a</tspan>';return}
+ var c=lvl(p,w,d);
+ a.setAttribute('d',arc(cx,cx,r,-135,-135+270*Math.max(.005,Math.min(1,p/100))));
+ a.setAttribute('stroke',c);a.style.filter='drop-shadow(0 0 6px '+c+')';
+ t.innerHTML=Math.round(p)+'<tspan font-size="'+small+'" fill="#8f9cc4">%</tspan>';
+}
+
+function render(d){
+ d=d||{};
+ var c=d.cpu||{},r=d.ram||{},n=d.net||{},io=d.disk_io||{};
+ $('hostname').textContent=d.host?String(d.host).toUpperCase():'LAPTOP STATUS';
+ $('sub').textContent='LAPTOP STATUS'+(d.os?' · '+d.os.toUpperCase():'');
+ // CPU
+ var hdr=[];if(num(c.threads))hdr.push(c.threads+' threads');hdr.push(num(c.mhz)?(c.mhz/1000).toFixed(2)+' GHz':'clock not available');
+ $('cpuhdr').textContent=d.ok?hdr.join(' · '):'';
+ gauge('cpuarc','cpupct',150,118,c.total,70,90,58,24);
+ var per=c.per||[];
+ $('cores').style.gridTemplateColumns='repeat('+Math.max(per.length,1)+',minmax(0,1fr))';
+ $('cores').style.gap=per.length>12?'4px':'8px';
+ $('cores').innerHTML=per.map(function(v,i){return '<div title="Thread '+i+': '+Math.round(v)+'%"><i style="height:'+v+'%;background:'+lvl(v,70,90)+'"></i></div>'}).join('');
+ var t=$('tmp');if(num(c.temp)){t.innerHTML=Math.round(c.temp)+'<small>°C</small>';t.style.color=c.temp>=85?'var(--down)':c.temp>=75?'var(--warn)':'var(--fg)'}else{t.innerHTML=NA;t.style.color=''}
+ $('prc').innerHTML=num(c.procs)?c.procs:NA;
+ var u=d.uptime_s;
+ $('upt').innerHTML=num(u)?(u>=86400?Math.floor(u/86400)+'<small>d</small> '+pad(Math.floor(u%86400/3600))+'<small>h</small>':Math.floor(u/3600)+'<small>h</small> '+pad(Math.floor(u%3600/60))+'<small>m</small>'):NA;
+ // RAM
+ gauge('ramarc','rampct',85,68,r.pct,80,93,38,16);
+ $('ramtxt').innerHTML=num(r.used_gb)?r.used_gb.toFixed(1)+' / '+r.total_gb.toFixed(1)+' GB':(d.ok?NA:'');
+ var hw=r.hw,rh=$('ramhw');
+ if(hw&&hw.modules&&hw.modules.length){
+  var inst=hw.modules.filter(function(m){return m.mb>0}),sizes={},parts=[];
+  inst.forEach(function(m){var k=(m.mb>=1024?Math.round(m.mb/1024)+' GB':m.mb+' MB');sizes[k]=(sizes[k]||0)+1});
+  Object.keys(sizes).forEach(function(k){parts.push((sizes[k]>1?sizes[k]+' × ':'')+k)});
+  var t0=inst[0]||{},kind=t0.type?t0.type+(t0.speed?'-'+t0.speed:''):'';
+  rh.textContent=inst.length+' of '+hw.slots+' slot'+(hw.slots>1?'s':'')+' · '+parts.join(' + ')+(kind?' '+kind:'');
+  rh.title=hw.modules.map(function(m){return (m.slot||'slot')+': '+(m.mb>0?(m.mb>=1024?Math.round(m.mb/1024)+' GB':m.mb+' MB')+' '+[m.type,m.speed?m.speed+' MT/s':'',m.maker,m.part].filter(Boolean).join(' '):'empty')}).join('\n');
+ }else{rh.innerHTML=d.ok?'<span class="na">RAM sticks: not available</span>':'';rh.title=''}
+ var top=r.top;
+ $('procs').innerHTML=top&&top.length?top.map(function(x){return '<tr><td class="n">'+esc(x.name)+(x.procs>1?' <small>· '+x.procs+' processes</small>':'')+'</td><td class="v">'+x.gb.toFixed(1)+' GB</td></tr>'}).join(''):(d.ok&&top===null?'<tr><td class="n na">top apps: not available</td></tr>':'');
+ $('ramwarn').textContent=num(r.pct)&&r.pct>=80&&top&&top.length?'Memory is high. '+top[0].name+' is using the most ('+top[0].gb.toFixed(1)+' GB).':'';
+ // Network
+ $('nethdr').textContent=!d.ok?'':(n.ip?(n.iface||'Network')+' · '+n.ip:'not connected');
+ $('dn').innerHTML=num(n.dn)?mb(n.dn)+'<small> Mb/s</small>':NA;
+ $('upl').innerHTML=num(n.up)?mb(n.up)+'<small> Mb/s</small>':NA;
+ $('gw').innerHTML=!d.ok?NA:!n.gw?'<span class="na">no gateway</span>':num(n.ping_ms)?(n.ping_ms<1?'&lt;1':n.ping_ms)+' ms':'<span class="na">'+esc(n.ping_note||'not available')+'</span>';
+ var ie=$('inet');
+ ie.innerHTML=!d.ok?NA:num(n.inet_ms)?(n.inet_ms<1?'&lt;1':n.inet_ms)+' ms'+(n.inet_note==='ok (tcp)'?' <span class="na">(TCP)</span>':''):'<span class="na">'+esc(n.inet_note||'not available')+'</span>';
+ ie.title=n.inet_note==='ok (tcp)'?'Ping is blocked (common on company networks); a direct connection to 1.1.1.1:443 answered.':'';
+ var h=(n.hist||[]).filter(function(x){return num(x[0])&&num(x[1])});
+ if(h.length>1){
+  var mx=Math.max(1,Math.max.apply(null,h.map(function(x){return Math.max(x[0],x[1])}))*1.15),off=60-h.length;
+  var line=function(k){return h.map(function(x,i){return ((i+off)*300/59).toFixed(1)+','+(108-x[k]/mx*100).toFixed(1)}).join(' ')};
+  var dnp=line(0),x0=(off*300/59).toFixed(1);
+  $('nsvg').innerHTML='<polygon points="'+x0+',110 '+dnp+' 300,110" fill="#22d3ee22"/><polyline points="'+dnp+'" fill="none" stroke="var(--cy)" stroke-width="2"/><polyline points="'+line(1)+'" fill="none" stroke="var(--vi)" stroke-width="2"/>';
+ }else $('nsvg').innerHTML='';
+ // Storage
+ var ds=d.disks||[];
+ [0,1].forEach(function(i){var x=ds[i],s=$('d'+i),b=$('d'+i+'b');
+  if(x&&x.label)$('d'+i+'l').textContent=x.label;
+  if(x&&num(x.pct)){s.textContent=x.used_gb+' / '+x.total_gb+' GB';b.style.width=x.pct+'%';b.style.background=x.pct>=93?'var(--down)':x.pct>=80?'var(--warn)':'var(--up)'}
+  else{s.innerHTML=d.ok&&x?NA:(d.ok?'<span class="na">reading…</span>':NA);b.style.width='0'}});
+ var parts=[],dio=$('dio');if(num(io.busy_pct))parts.push(io.busy_pct+'% busy');if(num(io.read_mbs)&&num(io.write_mbs))parts.push(mb(io.read_mbs+io.write_mbs)+' MB/s');
+ dio.innerHTML=parts.length?parts.join(' · '):NA;dio.title=num(io.read_mbs)?'Read '+io.read_mbs+' MB/s · Write '+io.write_mbs+' MB/s':'';
+ $('dbar').style.width=num(io.busy_pct)?Math.max(1,io.busy_pct)+'%':'0';
+ // Battery
+ var bt=d.battery;
+ if(bt&&bt.present&&num(bt.pct)){$('bat').textContent=bt.pct+'%';$('batst').textContent=bt.state||'';$('bcell').style.width=bt.pct+'%';$('bcell').style.background=bt.pct<20?'var(--down)':bt.pct<40?'var(--warn)':'var(--up)'}
+ else{$('bat').innerHTML=NA;$('batst').textContent=bt&&bt.present===false?'No battery detected':'';$('bcell').style.width='0'}
+ var bh=$('bathealth'),hl=bt&&bt.health;
+ if(hl&&num(hl.health_pct)){bh.innerHTML='Health <b style="color:'+(hl.health_pct<60?'var(--down)':hl.health_pct<80?'var(--warn)':'var(--fg)')+'">'+hl.health_pct+'%</b>'+(num(hl.cycles)?' · '+hl.cycles+' cycles':'');bh.title='Holds '+(hl.full_mwh/1000).toFixed(1)+' Wh of its original '+(hl.design_mwh/1000).toFixed(1)+' Wh'}
+ else{bh.innerHTML=bt&&bt.present?'Health: <span class="na">not available</span>':'';bh.title=''}
+ // GPU
+ var g=d.gpu;
+ if(g&&num(g.pct)){$('gpct').textContent=Math.round(g.pct)+'%';$('gbar').style.width=Math.max(1,g.pct)+'%'}else{$('gpct').innerHTML=NA;$('gbar').style.width='0'}
+ // Self cost
+ var me=d.self||{};
+ var ps=(d.phone||{}).state;
+ $('selfst').textContent=(num(me.cpu)?'this tool: '+me.cpu.toFixed(1)+'% CPU · '+me.ram_mb+' MB':'')+(ps==='connected'?' · phone: connected (USB)':ps&&ps!=='no adb'&&ps!=='no phone'?' · phone: '+ps:'');
+ $('foot').textContent='LAPTOP STATUS · '+(d.version?'v'+d.version:'not connected');
+}
+
+var badge=$('badge');
+function setBadge(ok){badge.className='mock '+(ok?'live':'off');badge.textContent=ok?'LIVE':'NO DATA · IS app.py RUNNING?'}
+
+function poll(){
+ var ctl=('AbortController' in window)?new AbortController():null,tm=setTimeout(function(){ctl&&ctl.abort()},2500);
+ fetch('/api/status',{cache:'no-store',signal:ctl&&ctl.signal}).then(function(r){if(!r.ok)throw 0;return r.json()})
+ .then(function(d){clearTimeout(tm);if(!d.ok)throw 0;setBadge(true);render(d)})
+ .catch(function(){clearTimeout(tm);setBadge(false);render(null)})
+ .then(function(){setTimeout(poll,document.hidden?5000:1000)});
+}
+
+function tick(){var t=new Date();$('clk').textContent=pad(t.getHours())+':'+pad(t.getMinutes())+':'+pad(t.getSeconds());
+ $('dt').textContent=['SUN','MON','TUE','WED','THU','FRI','SAT'][t.getDay()]+' · '+pad(t.getDate())+' '+['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'][t.getMonth()]+' '+t.getFullYear();}
+function fit(){var ph=innerWidth<760&&innerHeight>innerWidth,de=document.documentElement;
+ document.body.classList.toggle('phone',ph);de.style.overflow=document.body.style.overflow=ph?'auto':'hidden';de.style.height=document.body.style.height=ph?'auto':'';
+ $('stage').style.transform=ph?'none':'translate(-50%,-50%) scale('+Math.min(innerWidth/1280,innerHeight/720)+')'}
+// Phones: one tap = full screen (hides the browser bar); Back or a second tap leaves it
+document.addEventListener('click',function(){if(!matchMedia('(pointer:coarse)').matches)return;var de=document.documentElement;
+ if(!document.fullscreenElement&&de.requestFullscreen){de.requestFullscreen({navigationUI:'hide'}).then(function(){keepAwake()}).catch(function(){})}
+ else if(document.fullscreenElement&&document.exitFullscreen){document.exitFullscreen().catch(function(){})}});
+document.addEventListener('fullscreenchange',fit);
+// Keep a phone's screen on while the page is visible (Wake Lock; allowed on 127.0.0.1)
+function keepAwake(){if(!('wakeLock' in navigator)||document.hidden||!matchMedia('(pointer:coarse)').matches)return;navigator.wakeLock.request('screen').catch(function(){})}
+document.addEventListener('visibilitychange',function(){if(!document.hidden)keepAwake()});
+window.addEventListener('resize',fit);window.addEventListener('orientationchange',function(){setTimeout(fit,200)});
+fit();keepAwake();tick();setInterval(tick,1000);render(null);poll();
+</script>
+</body>
+</html>
