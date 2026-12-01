@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Laptop Status</title>
+<title>System Status</title>
 <style>
 :root{--bg:#060a17;--panel:rgba(13,21,48,.78);--line:#1d2a52;--fg:#e8eeff;--mut:#8f9cc4;--cy:#22d3ee;--up:#34d399;--down:#fb5a77;--warn:#fbbf24;--vi:#a78bfa}
 *{box-sizing:border-box}
@@ -113,7 +113,7 @@ body.phone .mtitle{min-height:0}
 <div id="wrap"><div id="stage">
  <div class="hdr">
   <div style="display:flex;align-items:center;gap:18px">
-   <div class="brand"><span id="hostname">LAPTOP STATUS</span><small id="sub">LAPTOP STATUS</small></div>
+   <div class="brand"><span id="hostname">SYSTEM STATUS</span><small id="sub">SYSTEM STATUS</small></div>
    <span class="mock" id="badge">CONNECTING…</span>
    <span class="selfst" id="selfst"></span>
   </div>
@@ -198,7 +198,7 @@ body.phone .mtitle{min-height:0}
  </div>
 
  </div>
-  <div class="foot" id="foot">LAPTOP STATUS</div>
+  <div class="foot" id="foot">SYSTEM STATUS</div>
 </div></div>
 <script>
 var NA='<span class="na">not available</span>';
@@ -225,8 +225,8 @@ function gauge(id,pid,cx,r,p,w,d,big,small){
 function render(d){
  d=d||{};
  var c=d.cpu||{},r=d.ram||{},n=d.net||{},io=d.disk_io||{};
- $('hostname').textContent=d.host?String(d.host).toUpperCase():'LAPTOP STATUS';
- $('sub').textContent='LAPTOP STATUS'+(d.os?' · '+d.os.toUpperCase():'');
+ $('hostname').textContent=d.host?String(d.host).toUpperCase():'SYSTEM STATUS';
+ $('sub').textContent='SYSTEM STATUS'+(d.os?' · '+d.os.toUpperCase():'');
  // CPU
  var hdr=[];if(num(c.threads))hdr.push(c.threads+' threads');hdr.push(num(c.mhz)?(c.mhz/1000).toFixed(2)+' GHz':'clock not available');
  $('cpuhdr').textContent=d.ok?hdr.join(' · '):'';
@@ -309,7 +309,7 @@ function render(d){
  var me=d.self||{};
  var ps=(d.phone||{}).state;
  $('selfst').textContent=(num(me.cpu)?'this tool: '+me.cpu.toFixed(1)+'% CPU · '+me.ram_mb+' MB':'')+(ps==='connected'?' · phone: connected (USB)':ps&&ps!=='no adb'&&ps!=='no phone'?' · phone: '+ps:'');
- $('foot').textContent='LAPTOP STATUS · '+(d.version?'v'+d.version:'not connected');
+ $('foot').textContent='SYSTEM STATUS · '+(d.version?'v'+d.version:'not connected');
 }
 
 // Media buttons: send one of six fixed actions to app.py

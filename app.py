@@ -1,5 +1,5 @@
 """
-Laptop Status Screen - v2.4.0
+System Status - v2.4.0
 Serves a live status page on http://127.0.0.1:8765 (this computer only).
 
 Run:  python app.py            (opens the page in your browser)
@@ -1007,7 +1007,7 @@ def main():
     PHONE = PhoneLink()
     if PHONE.adb:
         threading.Thread(target=PHONE.run, daemon=True).start()
-    print(f"Laptop status screen v{VERSION} running at {url}  (Ctrl+C to stop)")
+    print(f"System Status v{VERSION} running at {url}  (Ctrl+C to stop)")
     if open_browser:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
     try:
