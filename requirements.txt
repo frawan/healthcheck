@@ -1,1 +1,3 @@
 psutil>=5.9
+# "Now playing" title in the Media panel (Windows only; the buttons work without it)
+winrt-Windows.Media.Control>=3.0; sys_platform == "win32"

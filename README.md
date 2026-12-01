@@ -1,11 +1,11 @@
 # Laptop Status Screen
 
 A live, gauge-style status screen for a Windows laptop: CPU, memory, network, storage, battery and graphics,
-updated every second in your browser. It can also be shown on an **Android phone connected by USB**, so the
-phone works as a small side display.
+updated every second in your browser, plus **media controls** (play/pause, next, volume) with the title of what's playing.
+It can also be shown on an **Android phone connected by USB**, so the phone works as a small side display and remote.
 
 - Runs locally on `http://127.0.0.1:8765`. It is **never reachable from the network**.
-- Needs **no admin rights**. One small Python package (`psutil`).
+- Needs **no admin rights**. Two small Python packages (`psutil`, and `winrt-Windows.Media.Control` for the song title).
 - Anything Windows can't report is shown as **"not available"**, never a made-up value.
 - Light on resources: the page header shows the tool's own CPU and memory use.
 
@@ -19,8 +19,19 @@ phone works as a small side display.
 | **Storage** | C: and D: used / total, disk busy % and speed |
 | **Battery** | Charge, charging state, battery health (capacity left vs. new) and charge cycles |
 | **Graphics** | GPU usage |
+| **Media** | What's playing (title, artist/channel, app, playing/paused), with ⏮ ⏯ ⏭ and volume down / mute / up |
 
 CPU temperature is shown as "not available": reading it on Windows needs admin rights and a hardware driver.
+
+### Media controls
+
+The buttons work like the media keys on a keyboard, so they control whatever Windows sees as playing:
+YouTube in Chrome or Edge, Spotify, Windows Media Player, VLC and others. From the phone they work as a remote.
+
+- If several things are playing, Windows picks one (usually the one you used last). The panel shows which app.
+- **Next / Previous** work in playlists. On a single YouTube video they may do nothing.
+- The panel controls what is already playing. It can't open or search for music.
+- Volume buttons change the laptop's main volume and show Windows' volume pop-up.
 
 ## Requirements
 
@@ -32,7 +43,8 @@ CPU temperature is shown as "not available": reading it on Windows needs admin r
 
 1. Download this repository (green **Code** button → **Download ZIP**) and unzip it, e.g. to `D:\Tools\LaptopStatus`.
 2. Double-click **`run.bat`**.
-   The first run creates a private Python environment (`.venv`) and installs `psutil`. This needs internet once and takes about a minute.
+   The first run creates a private Python environment (`.venv`) and installs the packages. This needs internet once and takes about a minute.
+   When an update adds a package, `run.bat` installs it on the next start.
 3. Your browser opens **http://127.0.0.1:8765**. Close the black window to stop the app.
 
 <details>
@@ -113,6 +125,7 @@ On the phone:
 | Header says nothing about the phone | `platform-tools\adb.exe` is missing or in the wrong folder. Restart `run.bat` after fixing it |
 | "phone: tap Allow on the phone" | Unlock the phone and tap **Allow** on the USB debugging prompt |
 | Phone browser: "site can't be reached" | Wait 5 seconds after plugging in, then reload. Check the laptop header says "connected" |
+| Media panel: "song title: not available" | Close the black window and start `run.bat` again, with internet, so it can install the title package. The buttons work without it |
 | No prompt on the phone | Use a data cable, set USB mode to **File transfer**, re-plug. In Developer options, tap **Revoke USB debugging authorizations** and try again |
 
 ### Security notes
@@ -121,6 +134,7 @@ On the phone:
   and turn USB debugging off when you stop using this.
 - While linked, other apps on the phone could also open `127.0.0.1:8765` and see the laptop's status.
 - `adb` leaves a small helper (`adb.exe`) running on the laptop until you sign out or restart.
+- While linked, the phone can also use the media buttons (that is the point), and so could another app on the phone.
 
 ## How the numbers are measured
 
@@ -139,6 +153,10 @@ On the phone:
 
 - The web server listens on **127.0.0.1 only** and rejects requests that don't use that address
   (protection against DNS-rebinding tricks from websites).
+- The media buttons accept only six fixed actions (previous, play/pause, next, volume down, mute, volume up).
+  A request must come from the status page itself: other websites open in your browser are refused
+  (Origin check plus a custom header that cross-site pages can't send).
+- The song title is read from Windows' media controls only while the page is open, and is never stored.
 - Nothing is sent anywhere. The only outside traffic is the internet check (ping / connection to 1.1.1.1 and 8.8.8.8).
 
 ## Files
@@ -148,7 +166,7 @@ On the phone:
 | `app.py` | The local server and all readings |
 | `index.html` | The status page |
 | `run.bat` | Double-click start; sets up `.venv` on first run |
-| `requirements.txt` | Python package list (`psutil`) |
+| `requirements.txt` | Python package list (`psutil`, `winrt-Windows.Media.Control`) |
 
 ## Uninstall
 

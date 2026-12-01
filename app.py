@@ -1,5 +1,5 @@
 """
-Laptop Status Screen - v2.2.0
+Laptop Status Screen - v2.3.0
 Serves a live status page on http://127.0.0.1:8765 (this computer only).
 
 Run:  python app.py            (opens the page in your browser)
@@ -11,6 +11,8 @@ No admin rights needed.
 import ctypes
 import json
 import os
+import queue
+import re
 import shutil
 import subprocess
 import socket
@@ -24,9 +26,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.2.2"
+VERSION = "2.3.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
 IS_WIN = sys.platform == "win32"
 BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +46,7 @@ PING_EVERY = 2          # seconds between gateway pings
 INET_EVERY = 5          # seconds between internet checks
 ADB_EVERY = 5           # seconds between checks for a USB-connected Android phone
 BATTERY_HEALTH_EVERY = 600  # battery wear changes slowly: every 10 minutes
+MEDIA_EVERY = 2         # seconds between "now playing" reads while the page is open
 INET_TARGETS = ("1.1.1.1", "8.8.8.8")   # Cloudflare and Google public DNS
 
 FRIENDLY = {
@@ -512,6 +516,134 @@ class PhoneLink:
 PHONE = None
 
 
+# ---------------------------------------------------------------- media (play/pause, now playing)
+# Windows media keys: the same as the play/pause/next/volume keys on a keyboard. Windows hands them to
+# whatever is playing (YouTube in Chrome/Edge, Spotify, Media Player, VLC...). No admin needed.
+VK = {"prev": 0xB1, "play_pause": 0xB3, "next": 0xB0, "vol_down": 0xAE, "mute": 0xAD, "vol_up": 0xAF}
+MEDIA_ACTIONS = frozenset(VK)            # the only actions the page may ask for
+PLAYBACK = {0: "closed", 1: "opened", 2: "changing", 3: "stopped", 4: "playing", 5: "paused"}
+APP_NAMES = (("msedge", "Edge"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("brave", "Brave"),
+             ("opera", "Opera"), ("spotify", "Spotify"), ("vlc", "VLC"), ("zunemusic", "Media Player"),
+             ("zunevideo", "Films & TV"), ("mediaplayer", "Media Player"), ("itunes", "iTunes"))
+
+
+def press_media_key(action):
+    if not IS_WIN:
+        return False
+    vk = VK[action]
+    user32 = ctypes.windll.user32
+    user32.keybd_event(vk, 0, 0x1, 0)          # KEYEVENTF_EXTENDEDKEY
+    user32.keybd_event(vk, 0, 0x1 | 0x2, 0)    # ... | KEYEVENTF_KEYUP
+    return True
+
+
+def app_label(aumid):
+    """'Chrome', 'MSEdge', 'Spotify.exe', 'Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic' -> a short name."""
+    low = (aumid or "").lower()
+    for key, name in APP_NAMES:
+        if key in low:
+            return name
+    tail = re.split(r"[!\\/]", aumid or "")[-1]
+    tail = re.sub(r"\.exe$", "", tail, flags=re.I).strip()
+    return tail[:40] or None
+
+
+class Media:
+    """Now playing (title, artist, app, playing/paused) from Windows' media controls, plus the six buttons.
+    The title needs the 'winrt-Windows.Media.Control' package; without it the buttons still work."""
+
+    def __init__(self, sampler):
+        self.sampler = sampler
+        self.q = queue.Queue(maxsize=20)
+        self.mgr = None
+        self.titles = False
+        self.note = "starting" if IS_WIN else "not available"
+        self.view = None
+
+    def command(self, action):
+        if not isinstance(action, str) or action not in MEDIA_ACTIONS:
+            return False
+        try:
+            self.q.put_nowait(action)
+        except queue.Full:
+            return False
+        return True
+
+    def _connect(self):
+        try:
+            import winrt.runtime as rt
+            try:
+                rt.init_apartment(rt.MTA)
+            except Exception:
+                pass                       # already set up for this thread
+            from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as M
+            self.mgr = M.request_async().get()
+            self.titles, self.note = True, ""
+        except ImportError:
+            self.note = "song title needs the winrt package (restart run.bat to install it)"
+        except Exception:
+            self.note = "song title not available"
+
+    def _do(self, action):
+        s = None
+        if self.mgr is not None and action in ("prev", "play_pause", "next"):
+            try:
+                s = self.mgr.get_current_session()
+                if s is not None:
+                    op = {"prev": s.try_skip_previous_async, "play_pause": s.try_toggle_play_pause_async,
+                          "next": s.try_skip_next_async}[action]
+                    op().get()
+                    return
+            except Exception:
+                pass
+        press_media_key(action)
+
+    def _read(self):
+        base = {"titles": self.titles, "note": self.note, "app": None, "title": None, "artist": None, "state": None}
+        if self.mgr is None:
+            return base
+        try:
+            s = self.mgr.get_current_session()
+            if s is None:
+                return dict(base, note="nothing playing")
+            info = s.get_playback_info()
+            props = s.try_get_media_properties_async().get()
+            return dict(base, app=app_label(s.source_app_user_model_id),
+                        title=(props.title or None) if props else None,
+                        artist=(props.artist or None) if props else None,
+                        state=PLAYBACK.get(int(info.playback_status)) if info else None)
+        except Exception:
+            return dict(base, note="song title not available")
+
+    def run(self):
+        if IS_WIN:
+            self._connect()
+        last = 0.0
+        while True:
+            try:
+                action = self.q.get(timeout=0.5)
+            except queue.Empty:
+                action = None
+            if action:
+                try:
+                    self._do(action)
+                except Exception:
+                    pass
+                time.sleep(0.3)            # let the player update before reading it again
+            active = self.sampler.active()
+            if action or (active and time.time() - last >= MEDIA_EVERY):
+                self.view, last = self._read(), time.time()
+            elif not active:
+                self.view = None           # page closed: never show an old title when it reopens
+
+    def get(self):
+        return self.view or {"titles": self.titles, "note": self.note if self.note != "" else "reading…",
+                             "app": None, "title": None, "artist": None, "state": None, "loading": True}
+
+
+MEDIA = None
+
+
 # ---------------------------------------------------------------- sampler
 class Sampler:
     def __init__(self):
@@ -700,6 +832,7 @@ class Sampler:
             "gpu": None if gpu is None else {"pct": gpu},
             "self": {"cpu": me_cpu, "ram_mb": me_mb},
             "phone": {"state": PHONE.state if PHONE else "no adb"},
+            "media": MEDIA.get() if MEDIA else None,
         }
         with self.lock:
             self.snapshot = snap
@@ -799,6 +932,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(204, b"", "image/x-icon")
         return self._send(404, b"not found", "text/plain")
 
+    def do_POST(self):
+        # Only our own page may press media keys: right Host, right Origin, and a custom header that a
+        # website on another origin can't send without a CORS preflight (which this server never approves).
+        if (self.headers.get("Host", "") not in ALLOWED_HOSTS
+                or self.headers.get("Origin", "") not in ALLOWED_ORIGINS
+                or self.headers.get("X-Laptop-Status", "") != "1"):
+            return self._send(403, b"forbidden", "text/plain")
+        if self.path.split("?", 1)[0] != "/api/media":
+            return self._send(404, b"not found", "text/plain")
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if not 0 < n <= 200:
+                raise ValueError
+            action = json.loads(self.rfile.read(n)).get("action")
+        except (ValueError, AttributeError):
+            return self._send(400, b"bad request", "text/plain")
+        if not (MEDIA and MEDIA.command(action)):
+            return self._send(400, b"unknown action", "text/plain")
+        return self._send(200, b'{"ok":true}', "application/json")
+
     def log_message(self, *args):
         pass  # keep the console quiet
 
@@ -823,7 +976,9 @@ def main():
     threading.Thread(target=s.run, daemon=True).start()
     threading.Thread(target=s.run_net, daemon=True).start()
     threading.Thread(target=s.run_inet, daemon=True).start()
-    global PHONE
+    global PHONE, MEDIA
+    MEDIA = Media(s)
+    threading.Thread(target=MEDIA.run, daemon=True).start()
     PHONE = PhoneLink()
     if PHONE.adb:
         threading.Thread(target=PHONE.run, daemon=True).start()

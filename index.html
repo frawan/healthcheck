@@ -54,7 +54,7 @@ body.phone .cores{height:80px}
 body.phone .ram{flex-direction:column;align-items:stretch}
 body.phone .ram svg{align-self:center;width:150px;height:150px}
 body.phone .foot{position:static;text-align:right;margin-top:4px}
-.net svg{height:300px!important}
+.net svg{height:150px!important}
 body.phone .net svg{height:140px!important}
 .foot{position:absolute;right:26px;bottom:4px;font-size:10px;letter-spacing:.08em;color:var(--mut);opacity:.75}
 .warnbox{margin-top:10px;font-size:13px;color:var(--warn);font-weight:600;line-height:1.35;min-height:18px}
@@ -82,6 +82,23 @@ body.phone .net svg{height:140px!important}
 .bat .cell i{display:block;height:100%;border-radius:3px;background:var(--up);width:0}
 .bat b{font-size:24px}
 .bat span{font-size:12px;color:var(--mut);display:block}
+.media{display:flex;flex-direction:column}
+.mtitle{font-size:18px;font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:45px;word-break:break-word}
+.martist{font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;min-height:17px}
+.mstate{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.12em;border-radius:4px;padding:2px 7px;margin-top:8px;background:#1d2a52;color:var(--mut)}
+.mstate.on{background:var(--up);color:#0b1020}
+.mctl{display:flex;align-items:center;justify-content:center;gap:18px;margin-top:auto}
+.mvol{display:flex;justify-content:center;gap:14px;margin-top:12px}
+.mb{appearance:none;border:1px solid var(--line);background:#0a1433;color:var(--fg);border-radius:50%;width:52px;height:52px;display:grid;place-items:center;cursor:pointer;padding:0;transition:background .15s,transform .1s;-webkit-tap-highlight-color:transparent}
+.mb svg{width:24px;height:24px;fill:currentColor}
+.mb:hover{background:#13214d}.mb:active,.mb.hit{transform:scale(.92);background:#1b2c63}
+.mb.big{width:68px;height:68px;background:var(--cy);color:#06101f;border:0;box-shadow:0 0 16px #22d3ee55}
+.mb.big svg{width:30px;height:30px}
+.mb.sm{width:44px;height:44px;border-radius:12px}.mb.sm svg{width:20px;height:20px}
+.mb:disabled{opacity:.35;cursor:default}
+.mnote{font-size:11px;color:var(--mut);text-align:center;margin-top:8px;min-height:14px}
+body.phone .mctl{margin-top:16px}
+body.phone .mtitle{min-height:0}
 .grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;grid-row:3}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes blink{50%{opacity:.45}}
@@ -134,7 +151,7 @@ body.phone .net svg{height:140px!important}
   </div>
  </div>
 
- <div class="p net" style="grid-column:3;grid-row:2/4">
+ <div class="p net" style="grid-column:3;grid-row:2">
   <h3><span>NETWORK</span><em id="nethdr"></em></h3>
   <div class="spd">
    <div><span>DOWNLOAD</span><b id="dn"></b></div>
@@ -142,6 +159,24 @@ body.phone .net svg{height:140px!important}
   </div>
   <svg viewBox="0 0 300 110" preserveAspectRatio="none" id="nsvg" aria-hidden="true"></svg>
   <div class="meta">60 s · gateway <b id="gw" style="color:var(--fg)"></b> · internet <b id="inet" style="color:var(--fg)"></b></div>
+ </div>
+
+ <div class="p media" style="grid-column:3;grid-row:3">
+  <h3><span>MEDIA</span><em id="mapp"></em></h3>
+  <div class="mtitle" id="mtitle"></div>
+  <div class="martist" id="martist"></div>
+  <div><span class="mstate" id="mstate"></span></div>
+  <div class="mctl">
+   <button class="mb" data-a="prev" aria-label="Previous" title="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg></button>
+   <button class="mb big" data-a="play_pause" id="mpp" aria-label="Play or pause" title="Play / pause"></button>
+   <button class="mb" data-a="next" aria-label="Next" title="Next"><svg viewBox="0 0 24 24"><path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z"/></svg></button>
+  </div>
+  <div class="mvol">
+   <button class="mb sm" data-a="vol_down" aria-label="Volume down" title="Volume down"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9z"/><path d="M15 11h6v2h-6z"/></svg></button>
+   <button class="mb sm" data-a="mute" aria-label="Mute" title="Mute / unmute"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9z"/><path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg></button>
+   <button class="mb sm" data-a="vol_up" aria-label="Volume up" title="Volume up"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9z"/><path d="M15 11h2.5V8.5h1.5V11h2.5v1.5H19V15h-1.5v-2.5H15z"/></svg></button>
+  </div>
+  <div class="mnote" id="mnote"></div>
  </div>
 
  <div class="grid2" style="grid-column:2">
@@ -251,12 +286,37 @@ function render(d){
  // GPU
  var g=d.gpu;
  if(g&&num(g.pct)){$('gpct').textContent=Math.round(g.pct)+'%';$('gbar').style.width=Math.max(1,g.pct)+'%'}else{$('gpct').innerHTML=NA;$('gbar').style.width='0'}
+
+ // Media
+ var m=d.media,pp=$('mpp'),playing=!!(m&&m.state==='playing');
+ pp.innerHTML=playing?ICON_PAUSE:ICON_PLAY;
+ document.querySelectorAll('.mb').forEach(function(b){b.disabled=!d.ok||!m});
+ if(!d.ok||!m){$('mapp').textContent='';$('mtitle').innerHTML=NA;$('martist').textContent='';$('mstate').style.display='none';$('mnote').textContent='';}
+ else{
+  $('mapp').textContent=m.app||'';
+  if(m.title)$('mtitle').textContent=m.title;
+  else $('mtitle').innerHTML='<span class="na">'+esc(m.loading?'reading…':m.state?'no title':!m.titles?'song title: not available':'nothing playing')+'</span>';
+  $('martist').textContent=m.artist||'';
+  var st=$('mstate');st.style.display=m.state?'':'none';st.textContent=(m.state||'').toUpperCase();st.className='mstate'+(playing?' on':'');
+  if(!mErr)$('mnote').textContent=!m.titles&&m.note?'Buttons work · '+m.note:'';
+ }
  // Self cost
  var me=d.self||{};
  var ps=(d.phone||{}).state;
  $('selfst').textContent=(num(me.cpu)?'this tool: '+me.cpu.toFixed(1)+'% CPU · '+me.ram_mb+' MB':'')+(ps==='connected'?' · phone: connected (USB)':ps&&ps!=='no adb'&&ps!=='no phone'?' · phone: '+ps:'');
  $('foot').textContent='LAPTOP STATUS · '+(d.version?'v'+d.version:'not connected');
 }
+
+// Media buttons: send one of six fixed actions to app.py
+var ICON_PLAY='<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',ICON_PAUSE='<svg viewBox="0 0 24 24"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg>',mErr=0;
+document.querySelectorAll('.mb').forEach(function(b){b.addEventListener('click',function(e){
+ e.stopPropagation();   // don't let the tap toggle full screen on phones
+ if(b.disabled)return;
+ b.classList.add('hit');setTimeout(function(){b.classList.remove('hit')},150);
+ fetch('/api/media',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Laptop-Status':'1'},body:JSON.stringify({action:b.dataset.a})})
+ .then(function(r){if(!r.ok)throw 0;mErr=0})
+ .catch(function(){mErr=1;$('mnote').textContent='Could not reach the laptop app';setTimeout(function(){mErr=0},3000)});
+})});
 
 var badge=$('badge');
 function setBadge(ok){badge.className='mock '+(ok?'live':'off');badge.textContent=ok?'LIVE':'NO DATA · IS app.py RUNNING?'}
