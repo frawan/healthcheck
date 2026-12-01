@@ -21,7 +21,7 @@ It can also be shown on an **Android phone connected by USB**, so the phone work
 | **Graphics** | GPU usage |
 | **Media** | What's playing (title, artist/channel, app, playing/paused), with ⏮ ⏯ ⏭ and volume down / mute / up |
 
-CPU temperature is shown as "not available": reading it on Windows needs admin rights and a hardware driver.
+CPU temperature is not shown: reading it on Windows needs admin rights and a hardware driver.
 
 ### Media controls
 

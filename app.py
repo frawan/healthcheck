@@ -1,5 +1,5 @@
 """
-Laptop Status Screen - v2.3.0
+Laptop Status Screen - v2.3.1
 Serves a live status page on http://127.0.0.1:8765 (this computer only).
 
 Run:  python app.py            (opens the page in your browser)
@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
