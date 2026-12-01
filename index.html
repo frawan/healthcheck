@@ -72,7 +72,11 @@ body.phone .net svg{height:140px!important}
 .net .spd b small{font-size:13px;color:var(--mut);font-weight:600}
 .net svg{width:100%;height:110px;margin-top:6px;display:block}
 .net .meta{font-size:12px;color:var(--mut);margin-top:4px}
+.disk{display:flex;flex-direction:column}
+#drives{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
 .disk .row{margin-bottom:22px}
+#drives.n3 .row{margin-bottom:14px}
+#drives.n4 .row{margin-bottom:8px}#drives.n4 .row .l{font-size:12px}#drives.n4 .bar{height:5px;margin-top:4px}
 .disk .row .l{display:flex;justify-content:space-between;font-size:13px;gap:6px}
 .disk .row .l b{font-weight:600;white-space:nowrap}
 .disk .row .l span{color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -181,15 +185,14 @@ body.phone .mtitle{min-height:0}
  <div class="grid2" style="grid-column:2">
   <div class="p disk">
    <h3><span>STORAGE</span></h3>
-   <div class="row"><div class="l"><b id="d0l">C: System</b><span id="d0"></span></div><div class="bar"><i id="d0b"></i></div></div>
-   <div class="row"><div class="l"><b id="d1l">D: Data</b><span id="d1"></span></div><div class="bar"><i id="d1b"></i></div></div>
+   <div id="drives"></div>
    <div class="row" style="margin:0"><div class="l"><b>Disk activity</b><span id="dio"></span></div><div class="bar"><i id="dbar" style="background:var(--cy)"></i></div></div>
   </div>
   <div class="p">
-   <h3><span>BATTERY</span></h3>
-   <div class="bat"><div class="cell"><i id="bcell"></i></div><div><b id="bat"></b><span id="batst"></span><span class="health" id="bathealth"></span></div></div>
-   <h3 style="margin-top:16px"><span>GRAPHICS</span><em id="gpct"></em></h3>
-   <div style="font-size:13px">Integrated graphics</div>
+   <div id="batbox"><h3><span>BATTERY</span></h3>
+   <div class="bat"><div class="cell"><i id="bcell"></i></div><div><b id="bat"></b><span id="batst"></span><span class="health" id="bathealth"></span></div></div></div>
+   <h3 id="gpuh" style="margin-top:16px"><span>GRAPHICS</span><em id="gpct"></em></h3>
+   <div style="font-size:13px">GPU usage</div>
    <div class="bar"><i id="gbar" style="background:var(--vi)"></i></div>
   </div>
  </div>
@@ -266,16 +269,20 @@ function render(d){
   $('nsvg').innerHTML='<polygon points="'+x0+',110 '+dnp+' 300,110" fill="#22d3ee22"/><polyline points="'+dnp+'" fill="none" stroke="var(--cy)" stroke-width="2"/><polyline points="'+line(1)+'" fill="none" stroke="var(--vi)" stroke-width="2"/>';
  }else $('nsvg').innerHTML='';
  // Storage
- var ds=d.disks||[];
- [0,1].forEach(function(i){var x=ds[i],s=$('d'+i),b=$('d'+i+'b');
-  if(x&&x.label)$('d'+i+'l').textContent=x.label;
-  if(x&&num(x.pct)){s.textContent=x.used_gb+' / '+x.total_gb+' GB';b.style.width=x.pct+'%';b.style.background=x.pct>=93?'var(--down)':x.pct>=80?'var(--warn)':'var(--up)'}
-  else{s.innerHTML=d.ok&&x?NA:(d.ok?'<span class="na">reading…</span>':NA);b.style.width='0'}});
+ var ds=d.disks,dv=$('drives');
+ if(!d.ok)dv.innerHTML='<div class="row"><div class="l"><b>Drives</b><span>'+NA+'</span></div></div>';
+ else if(!ds)dv.innerHTML='<div class="row"><div class="l"><b>Drives</b><span class="na">reading…</span></div></div>';
+ else{
+  dv.className=ds.length>=4?'n4':ds.length===3?'n3':'';
+  dv.innerHTML=ds.map(function(x){var ok=num(x.pct),c=!ok?'':x.pct>=93?'var(--down)':x.pct>=80?'var(--warn)':'var(--up)',sz=function(g){return g>=1000?(g/1000).toFixed(1)+' TB':g+' GB'};
+   return '<div class="row"><div class="l"><b>'+esc(x.label)+'</b><span>'+(ok?sz(x.used_gb)+' / '+sz(x.total_gb):NA)+'</span></div><div class="bar"><i style="width:'+(ok?x.pct:0)+'%;background:'+c+'"></i></div></div>'}).join('');
+ }
  var parts=[],dio=$('dio');if(num(io.busy_pct))parts.push(io.busy_pct+'% busy');if(num(io.read_mbs)&&num(io.write_mbs))parts.push(mb(io.read_mbs+io.write_mbs)+' MB/s');
  dio.innerHTML=parts.length?parts.join(' · '):NA;dio.title=num(io.read_mbs)?'Read '+io.read_mbs+' MB/s · Write '+io.write_mbs+' MB/s':'';
  $('dbar').style.width=num(io.busy_pct)?Math.max(1,io.busy_pct)+'%':'0';
  // Battery
- var bt=d.battery;
+ var bt=d.battery,nobat=!!(d.ok&&bt&&bt.present===false);
+ $('batbox').style.display=nobat?'none':'';$('gpuh').style.marginTop=nobat?'0':'16px';
  if(bt&&bt.present&&num(bt.pct)){$('bat').textContent=bt.pct+'%';$('batst').textContent=bt.state||'';$('bcell').style.width=bt.pct+'%';$('bcell').style.background=bt.pct<20?'var(--down)':bt.pct<40?'var(--warn)':'var(--up)'}
  else{$('bat').innerHTML=NA;$('batst').textContent=bt&&bt.present===false?'No battery detected':'';$('bcell').style.width='0'}
  var bh=$('bathealth'),hl=bt&&bt.health;

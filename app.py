@@ -1,5 +1,5 @@
 """
-Laptop Status Screen - v2.3.1
+Laptop Status Screen - v2.4.0
 Serves a live status page on http://127.0.0.1:8765 (this computer only).
 
 Run:  python app.py            (opens the page in your browser)
@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
@@ -34,10 +34,6 @@ IS_WIN = sys.platform == "win32"
 BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 
-if IS_WIN:
-    DRIVES = [("C: System", "C:\\"), ("D: Data", "D:\\")]
-else:  # only for testing the code off Windows
-    DRIVES = [("C: System", "/"), ("D: Data", "/no-such-drive")]
 
 ACTIVE_WINDOW = 15      # seconds: heavier reads run only while the page is open
 PROC_EVERY = 5          # seconds between "top apps by memory" scans
@@ -644,6 +640,35 @@ class Media:
 MEDIA = None
 
 
+def _volume_label(root):
+    buf = ctypes.create_unicode_buffer(261)
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(root, buf, 261, None, None, None, None, 0)
+    return buf.value.strip() if ok else ""
+
+
+def list_drives():
+    """Every local hard disk / SSD partition (C:, D:, E: ...), found again on each check so new drives
+    appear by themselves. USB sticks, DVD drives and network drives are left out."""
+    if not IS_WIN:   # only for testing the code off Windows
+        return [("/ System", "/")]
+    system = (os.environ.get("SystemDrive") or "C:").upper()
+    out = []
+    try:
+        parts = psutil.disk_partitions(all=False)
+    except Exception:
+        return [(f"{system} System", system + "\\")]
+    for p in parts:
+        if "fixed" not in (p.opts or "").lower():
+            continue
+        root = p.mountpoint or p.device
+        letter = root[:2].upper()
+        if len(letter) != 2 or letter[1] != ":":
+            continue
+        name = "System" if letter == system else (_volume_label(root) or "Local Disk")
+        out.append((f"{letter} {name[:24]}", root))
+    return sorted(out, key=lambda x: x[0])
+
+
 # ---------------------------------------------------------------- sampler
 class Sampler:
     def __init__(self):
@@ -668,7 +693,7 @@ class Sampler:
         self.inet_ms, self.inet_note = None, "not checked yet"
         self.memory = parse_memory(read_smbios_table())   # hardware: read once
         self.bat_health, self._t_bat = None, 0.0
-        self.top, self.disks = None, [None] * len(DRIVES)
+        self.top, self.disks = None, None
         self._t_proc = self._t_disk = 0.0
         self._net_prev = self._disk_prev = None
         psutil.cpu_percent(percpu=True)
@@ -700,7 +725,7 @@ class Sampler:
 
     def _disk_sizes(self):
         res = []
-        for label, path in DRIVES:
+        for label, path in list_drives():
             try:
                 u = psutil.disk_usage(path)
                 res.append({"label": label, "used_gb": round(u.used / 1e9), "total_gb": round(u.total / 1e9),

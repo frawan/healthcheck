@@ -16,8 +16,8 @@ It can also be shown on an **Android phone connected by USB**, so the phone work
 | **Processor** | Total CPU and each thread (same "% Processor Utility" measure as Windows 11 Task Manager), live clock speed, process count, uptime |
 | **Memory** | Used / total, RAM sticks (e.g. "2 of 2 slots · 2 × 8 GB DDR5-5600"), top 5 apps by memory |
 | **Network** | Download / upload speed, 60-second graph, ping to your router, internet check |
-| **Storage** | C: and D: used / total, disk busy % and speed |
-| **Battery** | Charge, charging state, battery health (capacity left vs. new) and charge cycles |
+| **Storage** | Every local drive (C:, D:, E: …, found automatically) used / total, disk busy % and speed. USB sticks and network drives are left out |
+| **Battery** | Charge, charging state, battery health (capacity left vs. new) and charge cycles. Hidden on PCs without a battery |
 | **Graphics** | GPU usage |
 | **Media** | What's playing (title, artist/channel, app, playing/paused), with ⏮ ⏯ ⏭ and volume down / mute / up |
 
