@@ -87,38 +87,28 @@ void setup() {
     Serial.printf("colour test: %s\n", testName[i]);
     delay(3000);
   }
-  // Raw byte test: send bytes straight to the screen, no colour conversion.
-  // Top 200 rows get the raw pattern; the label is written below it.
-  struct Raw { const char* name; uint8_t b[3]; int n; };
-  const Raw raw[] = {
-    {"RAW A  FF 00 00", {0xFF, 0x00, 0x00}, 3},
-    {"RAW B  00 FF 00", {0x00, 0xFF, 0x00}, 3},
-    {"RAW C  00 00 FF", {0x00, 0x00, 0xFF}, 3},
-    {"RAW D  F8 00 (2-byte)", {0xF8, 0x00, 0x00}, 2},
+  // Colour-format test: same red, sent in the library's 3 colour formats.
+  // Whichever shows TRUE RED is the one this screen needs.
+  struct Fmt { const char* name; lgfx::color_depth_t d; };
+  const Fmt fmt[] = {
+    {"FORMAT 1  (666)", lgfx::rgb666_3Byte},
+    {"FORMAT 2  (888)", lgfx::rgb888_3Byte},
+    {"FORMAT 3  (565)", lgfx::rgb565_2Byte},
   };
-  for (const Raw& r : raw) {
+  for (const Fmt& f : fmt) {
+    tft.setColorDepth(f.d);
     tft.fillScreen(TFT_BLACK);
-    tft.startWrite();
-    tft.setWindow(0, 0, 479, 199);
-    for (uint32_t i = 0; i < 480UL * 200UL; i++) {
-      for (int k = 0; k < r.n; k++) tft.writeData(r.b[k]);
-    }
-    tft.endWrite();
+    tft.fillRect(0, 0, 160, 200, TFT_RED);
+    tft.fillRect(160, 0, 160, 200, TFT_GREEN);
+    tft.fillRect(320, 0, 160, 200, TFT_BLUE);
     tft.setTextColor(TFT_WHITE);
     tft.setTextDatum(middle_center);
     tft.setFont(&fonts::FreeSansBold18pt7b);
-    tft.drawString(r.name, 240, 260);
-    Serial.printf("raw test: %s\n", r.name);
-    delay(4000);
+    tft.drawString(f.name, 240, 260);
+    Serial.printf("format test: %s\n", f.name);
+    delay(5000);
   }
-  tft.fillScreen(TFT_BLACK);
-
-  // Invert test: the screen's own chip turns black into white, no data from us.
-  // White = red sub-pixels work. Cyan = the screen cannot show red (hardware fault).
-  tft.invertDisplay(true);
-  Serial.println("invert test: whole screen should be WHITE");
-  delay(5000);
-  tft.invertDisplay(false);
+  tft.setColorDepth(lgfx::rgb666_3Byte);
   tft.fillScreen(TFT_BLACK);
 
   // Colour bars: should read RED, GREEN, BLUE, WHITE from left to right
