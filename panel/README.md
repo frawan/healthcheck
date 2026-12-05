@@ -60,3 +60,18 @@ Expected: colour bars RED, GREEN, BLUE, WHITE at the top, "Hello!", and a counte
 | Red and blue swapped | Set `cfg.rgb_order = true` |
 | Colours look like a negative | Set `cfg.invert = true` |
 | Picture upside down | Change `tft.setRotation(1)` to `3` |
+
+## Step 2: live data from the laptop
+
+1. Open `panel/status_panel/status_panel.ino` and **Upload** (same Tools settings as step 1).
+   The panel shows "Waiting for the laptop...".
+2. **Close the Serial Monitor** in Arduino IDE (only one program can use the COM port).
+3. Start `run.bat`. It installs `pyserial` once, then finds the panel by its USB ID and sends
+   one line per second. Within a few seconds the panel shows CPU, RAM, network, internet,
+   disk C:, battery (or GPU on desktops) and what is playing.
+
+Notes:
+- To upload new panel code, **close run.bat first**: while it runs, it holds the COM port.
+- Titles in non-Latin scripts (Urdu, Arabic...) can't be shown with the panel's fonts; the panel
+  says "(title not in Latin letters)".
+- CPU temperature is not shown (needs admin rights on Windows).

@@ -23,6 +23,11 @@ It can also be shown on an **Android phone connected by USB**, so the phone work
 
 CPU temperature is not shown: reading it on Windows needs admin rights and a hardware driver.
 
+### USB status panel (optional hardware)
+
+An ESP32-S3 with a 3.5" screen can show the same data as a small desk panel, plugged in by USB.
+Parts, wiring and setup: [panel/README.md](panel/README.md).
+
 ### Media controls
 
 The buttons work like the media keys on a keyboard, so they control whatever Windows sees as playing:

@@ -1,5 +1,5 @@
 """
-System Status - v2.4.0
+System Status - v2.5.0
 Serves a live status page on http://127.0.0.1:8765 (this computer only).
 
 Run:  python app.py            (opens the page in your browser)
@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
@@ -640,6 +640,113 @@ class Media:
 MEDIA = None
 
 
+# ---------------------------------------------------------------- USB panel (ESP32-S3 + 3.5" screen)
+# Sends one short text line per second to the panel sketch in panel/status_panel. The panel is found
+# by Espressif's USB vendor ID, so nothing has to be configured. Needs the pyserial package.
+ESPRESSIF_VID = 0x303A
+PANEL_EVERY = 1.0
+
+
+def _ascii(v, n):
+    """Plain ASCII for the panel's fonts; '|' and '=' are field separators."""
+    t = "" if v is None else str(v)
+    t = t.encode("ascii", "ignore").decode().replace("|", "/").replace("=", "-")
+    return " ".join(t.split())[:n]
+
+
+def _bat_word(state):
+    s = (state or "").lower()
+    if "not charging" in s:
+        return "Plugged in"
+    if "charging" in s:
+        return "Charging"
+    if "full" in s:
+        return "Full"
+    if "battery" in s:
+        return "On battery"
+    return ""
+
+
+def panel_line(d):
+    def num(v, fmt="{:.0f}"):
+        return "" if v is None else fmt.format(v)
+    cpu, ram, net = d.get("cpu") or {}, d.get("ram") or {}, d.get("net") or {}
+    bat, gpu, m = d.get("battery") or {}, d.get("gpu") or {}, d.get("media") or {}
+    disks = d.get("disks") or []
+    c = next((x for x in disks if str(x.get("label", "")).startswith("C:")), disks[0] if disks else {})
+    title = _ascii(m.get("title"), 70)
+    if m.get("title") and not title:
+        title = "(title not in Latin letters)"
+    fields = [
+        ("host", _ascii(d.get("host"), 20)), ("time", time.strftime("%H:%M")),
+        ("cpu", num(cpu.get("total"))), ("ram", num(ram.get("pct"))),
+        ("ramu", num(ram.get("used_gb"), "{:.1f}")), ("ramt", num(ram.get("total_gb"), "{:.0f}")),
+        ("dn", num(net.get("dn"), "{:.1f}")), ("up", num(net.get("up"), "{:.1f}")),
+        ("inet", num(net.get("inet_ms"))), ("disk", num(c.get("pct")) if c else ""),
+        ("gpu", num(gpu.get("pct"))),
+        ("bat", num(bat.get("pct")) if bat.get("present") else ""),
+        ("batst", _bat_word(bat.get("state")) if bat.get("present") else ""),
+        ("mapp", _ascii(m.get("app"), 16)), ("mt", title), ("ma", _ascii(m.get("artist"), 40)),
+        ("ms", _ascii(m.get("state"), 10)),
+    ]
+    return "S|" + "|".join(f"{k}={v}" for k, v in fields) + "\n"
+
+
+class PanelLink:
+    def __init__(self, sampler):
+        self.sampler = sampler
+        self.state = "no panel"
+
+    @staticmethod
+    def _find():
+        from serial.tools import list_ports
+        for p in list_ports.comports():
+            if p.vid == ESPRESSIF_VID:
+                return p.device
+        return None
+
+    def run(self):
+        try:
+            import serial
+        except ImportError:
+            self.state = "needs pyserial (restart run.bat)"
+            return
+        ser = None
+        while True:
+            try:
+                if ser is None:
+                    dev = self._find()
+                    if not dev:
+                        self.state = "no panel"
+                        time.sleep(3)
+                        continue
+                    ser = serial.Serial()
+                    ser.port, ser.baudrate, ser.timeout, ser.write_timeout = dev, 115200, 0, 1
+                    ser.dtr = ser.rts = False          # don't reset the board when opening the port
+                    ser.open()
+                    self.state = f"connected ({dev})"
+                    print(f"USB panel connected on {dev}")
+                d = self.sampler.get()                 # counts as a viewer: keeps full readings on
+                if d.get("ok"):
+                    ser.write(panel_line(d).encode("ascii", "replace"))
+                time.sleep(PANEL_EVERY)
+            except Exception:
+                # unplugged, or the port is in use (Arduino IDE upload / Serial Monitor): try again later
+                if self.state.startswith("connected"):
+                    print("USB panel disconnected or port busy")
+                self.state = "panel busy or unplugged"
+                try:
+                    if ser is not None:
+                        ser.close()
+                except Exception:
+                    pass
+                ser = None
+                time.sleep(3)
+
+
+PANEL = None
+
+
 def _volume_label(root):
     buf = ctypes.create_unicode_buffer(261)
     ok = ctypes.windll.kernel32.GetVolumeInformationW(root, buf, 261, None, None, None, None, 0)
@@ -858,6 +965,7 @@ class Sampler:
             "self": {"cpu": me_cpu, "ram_mb": me_mb},
             "phone": {"state": PHONE.state if PHONE else "no adb"},
             "media": MEDIA.get() if MEDIA else None,
+            "panel": {"state": PANEL.state if PANEL else "off"},
         }
         with self.lock:
             self.snapshot = snap
@@ -1001,9 +1109,11 @@ def main():
     threading.Thread(target=s.run, daemon=True).start()
     threading.Thread(target=s.run_net, daemon=True).start()
     threading.Thread(target=s.run_inet, daemon=True).start()
-    global PHONE, MEDIA
+    global PHONE, MEDIA, PANEL
     MEDIA = Media(s)
     threading.Thread(target=MEDIA.run, daemon=True).start()
+    PANEL = PanelLink(s)
+    threading.Thread(target=PANEL.run, daemon=True).start()
     PHONE = PhoneLink()
     if PHONE.adb:
         threading.Thread(target=PHONE.run, daemon=True).start()
