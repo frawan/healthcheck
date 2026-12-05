@@ -34,7 +34,7 @@ Unplug the USB cable while wiring. Both power wires go to the two **3V3** pins; 
 1. Install **Arduino IDE 2** from arduino.cc (choose "Only for me" in the installer).
 2. **File → Preferences → Additional boards manager URLs**, add:
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
-3. **Tools → Board → Boards Manager**, search **esp32**, install **esp32 by Espressif Systems**.
+3. **Tools → Board → Boards Manager**, search **esp32**, install **esp32 by Espressif Systems** (tested with 3.3.x; 4.0.0 also compiled).
 4. **Tools → Manage Libraries**, search **LovyanGFX**, install **LovyanGFX by lovyan03**.
 
 ## Step 1: hello test
@@ -55,7 +55,8 @@ Expected: colour bars RED, GREEN, BLUE, WHITE at the top, "Hello!", and a counte
 |---|---|
 | White screen only | Check CS, D/C, RESET, SCK, SDI wires |
 | Black screen, nothing | Check LED → 3V3 and VCC → 3V3 |
-| Colours shifted (red shows green, white shows light blue) | Wrong chip setting: flip `USE_ST7796` (1 = ST7796, 0 = ILI9488) |
+| Colours shifted (red shows green, white shows light blue) | Keep the `tft.setColorDepth(lgfx::rgb666_3Byte);` line right after `tft.init()` |
+| Blank white screen with the backlight on | Check the 5 signal wires; keep `USE_ST7796 0` for this screen |
 | Red and blue swapped | Set `cfg.rgb_order = true` |
 | Colours look like a negative | Set `cfg.invert = true` |
 | Picture upside down | Change `tft.setRotation(1)` to `3` |

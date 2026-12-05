@@ -17,7 +17,7 @@
 #include <LovyanGFX.hpp>
 
 // Screen chip. Many red 3.5" boards sold as "ILI9488" really carry an ST7796.
-// 0 = ILI9488 (this board, tested), 1 = ST7796 (blank white screen on this board).
+// 0 = ILI9488 (this board, tested), 1 = ST7796 (gives a blank white screen on this board).
 #define USE_ST7796 0
 
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
@@ -75,39 +75,8 @@ void setup() {
   tft.init();
   tft.setRotation(1);              // landscape, 480 x 320
 
-  // Colour test: each full-screen colour for 3 seconds, with its name written on it
-  const uint32_t test[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE, TFT_BLACK};
-  const char* testName[] = {"1 RED", "2 GREEN", "3 BLUE", "4 WHITE", "5 BLACK"};
-  for (int i = 0; i < 5; i++) {
-    tft.fillScreen(test[i]);
-    tft.setTextColor(i == 3 ? TFT_BLACK : TFT_WHITE);
-    tft.setTextDatum(middle_center);
-    tft.setFont(&fonts::FreeSansBold24pt7b);
-    tft.drawString(testName[i], 240, 160);
-    Serial.printf("colour test: %s\n", testName[i]);
-    delay(3000);
-  }
-  // Colour-format test: same red, sent in the library's 3 colour formats.
-  // Whichever shows TRUE RED is the one this screen needs.
-  struct Fmt { const char* name; lgfx::color_depth_t d; };
-  const Fmt fmt[] = {
-    {"FORMAT 1  (666)", lgfx::rgb666_3Byte},
-    {"FORMAT 2  (888)", lgfx::rgb888_3Byte},
-    {"FORMAT 3  (565)", lgfx::rgb565_2Byte},
-  };
-  for (const Fmt& f : fmt) {
-    tft.setColorDepth(f.d);
-    tft.fillScreen(TFT_BLACK);
-    tft.fillRect(0, 0, 160, 200, TFT_RED);
-    tft.fillRect(160, 0, 160, 200, TFT_GREEN);
-    tft.fillRect(320, 0, 160, 200, TFT_BLUE);
-    tft.setTextColor(TFT_WHITE);
-    tft.setTextDatum(middle_center);
-    tft.setFont(&fonts::FreeSansBold18pt7b);
-    tft.drawString(f.name, 240, 260);
-    Serial.printf("format test: %s\n", f.name);
-    delay(5000);
-  }
+  // Needed on this screen: without it the library and the screen disagree on the
+  // colour format after start-up and every colour shifts one place (red shows green).
   tft.setColorDepth(lgfx::rgb666_3Byte);
   tft.fillScreen(TFT_BLACK);
 
