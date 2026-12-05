@@ -1,0 +1,59 @@
+# USB status panel (ESP32-S3 + 3.5" screen)
+
+A small hardware panel that shows the System Status data. Work in progress, built step by step.
+
+## Parts
+
+| Part | Notes |
+|---|---|
+| ESP32-S3-DevKitC-1 (N8R2 or N16R8) | Two USB-C ports: use the one labelled **USB** |
+| 3.5" TFT, ILI9488, SPI, 320×480 | Tested model: KMRTM35018-SPI (14-pin header) |
+| Female-to-female jumper wires | 8 for the screen |
+| USB-A to USB-C data cable | Must carry data, not only charge |
+
+## Wiring
+
+| Screen pin | ESP32-S3 pin |
+|---|---|
+| VCC | 5V |
+| GND | GND |
+| CS | GPIO 10 |
+| RESET | GPIO 8 |
+| D/C | GPIO 9 |
+| SDI (MOSI) | GPIO 11 |
+| SCK | GPIO 12 |
+| LED | 3V3 |
+| SDO (MISO) | not connected |
+| T_CLK, T_CS, T_DIN, T_OUT, T_IRQ | not connected |
+
+Unplug the USB cable while wiring.
+
+## Arduino IDE setup (once)
+
+1. Install **Arduino IDE 2** from arduino.cc (choose "Only for me" in the installer).
+2. **File → Preferences → Additional boards manager URLs**, add:
+   `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
+3. **Tools → Board → Boards Manager**, search **esp32**, install **esp32 by Espressif Systems**.
+4. **Tools → Manage Libraries**, search **LovyanGFX**, install **LovyanGFX by lovyan03**.
+
+## Step 1: hello test
+
+1. Open `panel/hello_panel/hello_panel.ino`.
+2. Plug the board in (port labelled **USB**).
+3. Tools settings:
+   - Board: **ESP32S3 Dev Module**
+   - Port: the new COM port that appears
+   - USB CDC On Boot: **Enabled**
+   - Flash Size: **8MB**
+   - PSRAM: **Disabled** (not needed yet)
+4. Click **Upload** (→). If it fails with "no serial data received": hold **BOOT**, tap **RST**, release **BOOT**, and upload again.
+
+Expected: colour bars RED, GREEN, BLUE, WHITE at the top, "Hello!", and a counter that goes up every second.
+
+| You see | Fix |
+|---|---|
+| White screen only | Check CS, D/C, RESET, SCK, SDI wires |
+| Black screen, nothing | Check LED → 3V3 and VCC → 5V |
+| Red and blue swapped | Set `cfg.rgb_order = true` |
+| Colours look like a negative | Set `cfg.invert = true` |
+| Picture upside down | Change `tft.setRotation(1)` to `3` |
