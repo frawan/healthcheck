@@ -6,7 +6,7 @@ A small hardware panel that shows the System Status data. Work in progress, buil
 
 | Part | Notes |
 |---|---|
-| ESP32-S3-DevKitC-1 (N8R2 or N16R8) | Two USB-C ports: use the one labelled **USB** |
+| ESP32-S3-DevKitC-1 or YD-ESP32-S3 (N8R2 or N16R8) | Two USB-C ports: use the one labelled **USB** |
 | 3.5" TFT, ILI9488, SPI, 320×480 | Tested model: KMRTM35018-SPI (14-pin header) |
 | Female-to-female jumper wires | 8 for the screen |
 | USB-A to USB-C data cable | Must carry data, not only charge |
@@ -15,7 +15,7 @@ A small hardware panel that shows the System Status data. Work in progress, buil
 
 | Screen pin | ESP32-S3 pin |
 |---|---|
-| VCC | 5V |
+| VCC | 3V3 |
 | GND | GND |
 | CS | GPIO 10 |
 | RESET | GPIO 8 |
@@ -26,7 +26,8 @@ A small hardware panel that shows the System Status data. Work in progress, buil
 | SDO (MISO) | not connected |
 | T_CLK, T_CS, T_DIN, T_OUT, T_IRQ | not connected |
 
-Unplug the USB cable while wiring.
+Unplug the USB cable while wiring. Both power wires go to the two **3V3** pins; no 5V wire is used
+(on some boards, such as the YD-ESP32-S3, the 5V pin gives no power unless a solder pad is bridged).
 
 ## Arduino IDE setup (once)
 
@@ -53,7 +54,7 @@ Expected: colour bars RED, GREEN, BLUE, WHITE at the top, "Hello!", and a counte
 | You see | Fix |
 |---|---|
 | White screen only | Check CS, D/C, RESET, SCK, SDI wires |
-| Black screen, nothing | Check LED → 3V3 and VCC → 5V |
+| Black screen, nothing | Check LED → 3V3 and VCC → 3V3 |
 | Red and blue swapped | Set `cfg.rgb_order = true` |
 | Colours look like a negative | Set `cfg.invert = true` |
 | Picture upside down | Change `tft.setRotation(1)` to `3` |

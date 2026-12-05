@@ -7,7 +7,7 @@
 // the wiring, the screen and the board all work. Nothing is sent or received yet.
 //
 // Wiring (screen pin -> ESP32-S3 pin):
-//   VCC  -> 5V          GND  -> GND
+//   VCC  -> 3V3         GND  -> GND
 //   CS   -> GPIO 10     RESET -> GPIO 8
 //   D/C  -> GPIO 9      SDI(MOSI) -> GPIO 11
 //   SCK  -> GPIO 12     LED  -> 3V3
