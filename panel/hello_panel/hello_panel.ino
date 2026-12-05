@@ -16,10 +16,18 @@
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 
+// Screen chip. Many red 3.5" boards sold as "ILI9488" really carry an ST7796.
+// 1 = ST7796 (try first), 0 = ILI9488. If colours look wrong, flip it and upload again.
+#define USE_ST7796 1
+
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
 
 class LGFX : public lgfx::LGFX_Device {
+#if USE_ST7796
+  lgfx::Panel_ST7796 _panel;
+#else
   lgfx::Panel_ILI9488 _panel;
+#endif
   lgfx::Bus_SPI _bus;
  public:
   LGFX() {

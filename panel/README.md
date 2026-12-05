@@ -55,6 +55,7 @@ Expected: colour bars RED, GREEN, BLUE, WHITE at the top, "Hello!", and a counte
 |---|---|
 | White screen only | Check CS, D/C, RESET, SCK, SDI wires |
 | Black screen, nothing | Check LED → 3V3 and VCC → 3V3 |
+| Colours shifted (red shows green, white shows light blue) | Wrong chip setting: flip `USE_ST7796` (1 = ST7796, 0 = ILI9488) |
 | Red and blue swapped | Set `cfg.rgb_order = true` |
 | Colours look like a negative | Set `cfg.invert = true` |
 | Picture upside down | Change `tft.setRotation(1)` to `3` |
