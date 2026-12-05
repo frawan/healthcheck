@@ -72,17 +72,19 @@ LGFX tft;
 
 void setup() {
   Serial.begin(115200);
+  delay(500);
+  Serial.println("step: starting");
   tft.init();
   tft.setRotation(1);              // landscape, 480 x 320
 
   // Needed on this screen: without it the library and the screen disagree on the
-  // colour format after start-up and every colour shifts one place (red shows green).
-  // Give the screen time to finish starting, then switch format twice so the
-  // library really resends it (setting the same format again would be skipped).
-  delay(200);
-  tft.setColorDepth(lgfx::rgb565_2Byte);
-  delay(50);
+  // colour format and every colour shifts one place (red shows green).
+  // It only takes effect once the screen has fully started, hence the wait.
+  Serial.println("step: screen init done");
+  tft.fillScreen(TFT_BLACK);
+  delay(1500);
   tft.setColorDepth(lgfx::rgb666_3Byte);
+  Serial.println("step: colour format set");
   tft.fillScreen(TFT_BLACK);
 
   // Colour bars: should read RED, GREEN, BLUE, WHITE from left to right
@@ -102,7 +104,7 @@ void setup() {
   tft.drawString("Hello!", 20, 90);
   tft.setTextColor(TFT_WHITE);
   tft.setFont(&fonts::FreeSans12pt7b);
-  tft.drawString("System Status panel - step 1b", 20, 140);
+  tft.drawString("System Status panel - step 1c", 20, 140);
   tft.setTextColor(TFT_DARKGREY);
   tft.setFont(&fonts::FreeSans9pt7b);
   tft.drawString("ESP32-S3 + ILI9488 3.5\" working", 20, 175);
