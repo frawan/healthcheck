@@ -77,6 +77,11 @@ void setup() {
 
   // Needed on this screen: without it the library and the screen disagree on the
   // colour format after start-up and every colour shifts one place (red shows green).
+  // Give the screen time to finish starting, then switch format twice so the
+  // library really resends it (setting the same format again would be skipped).
+  delay(200);
+  tft.setColorDepth(lgfx::rgb565_2Byte);
+  delay(50);
   tft.setColorDepth(lgfx::rgb666_3Byte);
   tft.fillScreen(TFT_BLACK);
 
@@ -97,7 +102,7 @@ void setup() {
   tft.drawString("Hello!", 20, 90);
   tft.setTextColor(TFT_WHITE);
   tft.setFont(&fonts::FreeSans12pt7b);
-  tft.drawString("System Status panel - step 1", 20, 140);
+  tft.drawString("System Status panel - step 1b", 20, 140);
   tft.setTextColor(TFT_DARKGREY);
   tft.setFont(&fonts::FreeSans9pt7b);
   tft.drawString("ESP32-S3 + ILI9488 3.5\" working", 20, 175);
