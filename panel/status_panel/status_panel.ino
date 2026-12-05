@@ -224,10 +224,12 @@ void drawData(const String& s) {
 
 // ---------------------------------------------------------------- setup / loop
 void setup() {
-  Serial.setRxBufferSize(1024);
   Serial.begin(115200);
+  delay(300);
+  Serial.println("panel: starting");
   tft.init();
   tft.setRotation(1);   // landscape 480 x 320
+  Serial.println("panel: screen started");
 
   C_DIM = tft.color565(140, 150, 170);
   C_TRACK = tft.color565(35, 42, 60);
@@ -238,8 +240,10 @@ void setup() {
   C_RED = tft.color565(248, 113, 113);
 
   gauge.setColorDepth(16);
-  gauge.createSprite(156, 156);
+  bool ok = gauge.createSprite(156, 156);
+  Serial.printf("panel: gauge sprite %s\n", ok ? "ok" : "FAILED");
   drawWaiting();
+  Serial.println("panel: waiting screen drawn");
 }
 
 void loop() {
