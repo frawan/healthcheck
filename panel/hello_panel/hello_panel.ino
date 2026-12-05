@@ -17,8 +17,8 @@
 #include <LovyanGFX.hpp>
 
 // Screen chip. Many red 3.5" boards sold as "ILI9488" really carry an ST7796.
-// 1 = ST7796 (try first), 0 = ILI9488. If colours look wrong, flip it and upload again.
-#define USE_ST7796 1
+// 0 = ILI9488 (this board, tested), 1 = ST7796 (blank white screen on this board).
+#define USE_ST7796 0
 
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
 
@@ -35,7 +35,7 @@ class LGFX : public lgfx::LGFX_Device {
       auto cfg = _bus.config();
       cfg.spi_host = SPI2_HOST;
       cfg.spi_mode = 0;
-      cfg.freq_write = 27000000;   // safe speed for jumper wires
+      cfg.freq_write = 10000000;   // slow and safe for jumper wires (raise later)
       cfg.freq_read = 16000000;
       cfg.spi_3wire = false;
       cfg.use_lock = true;
@@ -74,6 +74,19 @@ void setup() {
   Serial.begin(115200);
   tft.init();
   tft.setRotation(1);              // landscape, 480 x 320
+
+  // Colour test: each full-screen colour for 3 seconds, with its name written on it
+  const uint32_t test[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE, TFT_BLACK};
+  const char* testName[] = {"1 RED", "2 GREEN", "3 BLUE", "4 WHITE", "5 BLACK"};
+  for (int i = 0; i < 5; i++) {
+    tft.fillScreen(test[i]);
+    tft.setTextColor(i == 3 ? TFT_BLACK : TFT_WHITE);
+    tft.setTextDatum(middle_center);
+    tft.setFont(&fonts::FreeSansBold24pt7b);
+    tft.drawString(testName[i], 240, 160);
+    Serial.printf("colour test: %s\n", testName[i]);
+    delay(3000);
+  }
   tft.fillScreen(TFT_BLACK);
 
   // Colour bars: should read RED, GREEN, BLUE, WHITE from left to right
