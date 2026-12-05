@@ -25,7 +25,7 @@ class LGFX : public lgfx::LGFX_Device {
       auto cfg = _bus.config();
       cfg.spi_host = SPI2_HOST;
       cfg.spi_mode = 0;
-      cfg.freq_write = 27000000;
+      cfg.freq_write = 10000000;   // 10 MHz: forgiving of loose jumper wires
       cfg.freq_read = 16000000;
       cfg.spi_3wire = false;
       cfg.use_lock = true;
