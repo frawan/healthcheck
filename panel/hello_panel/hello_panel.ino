@@ -39,7 +39,7 @@ class LGFX : public lgfx::LGFX_Device {
       cfg.freq_read = 16000000;
       cfg.spi_3wire = false;
       cfg.use_lock = true;
-      cfg.dma_channel = SPI_DMA_CH_AUTO;
+      cfg.dma_channel = 0;         // DMA off: test for shifted colours on 3-byte pixels
       cfg.pin_sclk = PIN_SCK;
       cfg.pin_mosi = PIN_MOSI;
       cfg.pin_miso = -1;           // not connected (this screen's MISO misbehaves on a shared bus)
