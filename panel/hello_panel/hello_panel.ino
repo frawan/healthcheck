@@ -35,11 +35,11 @@ class LGFX : public lgfx::LGFX_Device {
       auto cfg = _bus.config();
       cfg.spi_host = SPI2_HOST;
       cfg.spi_mode = 0;
-      cfg.freq_write = 10000000;   // slow and safe for jumper wires (raise later)
+      cfg.freq_write = 27000000;   // safe speed for jumper wires
       cfg.freq_read = 16000000;
       cfg.spi_3wire = false;
       cfg.use_lock = true;
-      cfg.dma_channel = 0;         // DMA off: test for shifted colours on 3-byte pixels
+      cfg.dma_channel = SPI_DMA_CH_AUTO;
       cfg.pin_sclk = PIN_SCK;
       cfg.pin_mosi = PIN_MOSI;
       cfg.pin_miso = -1;           // not connected (this screen's MISO misbehaves on a shared bus)
@@ -72,23 +72,15 @@ LGFX tft;
 
 void setup() {
   Serial.begin(115200);
-  delay(500);
-  Serial.println("step: starting");
   tft.init();
   tft.setRotation(1);              // landscape, 480 x 320
 
-  // Needed on this screen: without it the library and the screen disagree on the
-  // colour format and every colour shifts one place (red shows green).
-  // It only takes effect once the screen has fully started, hence the wait.
-  Serial.println("step: screen init done");
-  tft.fillScreen(TFT_BLACK);
-  delay(1500);
-  tft.setColorDepth(lgfx::rgb666_3Byte);
-  Serial.println("step: colour format set");
   tft.fillScreen(TFT_BLACK);
 
   // Colour bars: should read RED, GREEN, BLUE, WHITE from left to right
-  const uint32_t colours[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE};
+  // uint16_t on purpose: LovyanGFX reads uint16_t as RGB565 (like TFT_RED) but uint32_t as
+  // RGB888, so storing TFT_RED in a uint32_t shows green.
+  const uint16_t colours[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE};
   const char* names[] = {"RED", "GREEN", "BLUE", "WHITE"};
   for (int i = 0; i < 4; i++) {
     tft.fillRect(i * 120, 0, 120, 60, colours[i]);
@@ -104,7 +96,7 @@ void setup() {
   tft.drawString("Hello!", 20, 90);
   tft.setTextColor(TFT_WHITE);
   tft.setFont(&fonts::FreeSans12pt7b);
-  tft.drawString("System Status panel - step 1c", 20, 140);
+  tft.drawString("System Status panel - step 1", 20, 140);
   tft.setTextColor(TFT_DARKGREY);
   tft.setFont(&fonts::FreeSans9pt7b);
   tft.drawString("ESP32-S3 + ILI9488 3.5\" working", 20, 175);

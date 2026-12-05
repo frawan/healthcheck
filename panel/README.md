@@ -55,7 +55,7 @@ Expected: colour bars RED, GREEN, BLUE, WHITE at the top, "Hello!", and a counte
 |---|---|
 | White screen only | Check CS, D/C, RESET, SCK, SDI wires |
 | Black screen, nothing | Check LED → 3V3 and VCC → 3V3 |
-| Colours shifted (red shows green, white shows light blue) | Keep the `tft.setColorDepth(lgfx::rgb666_3Byte);` line right after `tft.init()` |
+| Colours shifted (red shows green, white shows cyan) | A colour such as `TFT_RED` was stored in a `uint32_t`. Use `uint16_t` (LovyanGFX reads `uint32_t` as RGB888) |
 | Blank white screen with the backlight on | Check the 5 signal wires; keep `USE_ST7796 0` for this screen |
 | Red and blue swapped | Set `cfg.rgb_order = true` |
 | Colours look like a negative | Set `cfg.invert = true` |
