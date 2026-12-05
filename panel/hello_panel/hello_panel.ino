@@ -87,6 +87,30 @@ void setup() {
     Serial.printf("colour test: %s\n", testName[i]);
     delay(3000);
   }
+  // Raw byte test: send bytes straight to the screen, no colour conversion.
+  // Top 200 rows get the raw pattern; the label is written below it.
+  struct Raw { const char* name; uint8_t b[3]; int n; };
+  const Raw raw[] = {
+    {"RAW A  FF 00 00", {0xFF, 0x00, 0x00}, 3},
+    {"RAW B  00 FF 00", {0x00, 0xFF, 0x00}, 3},
+    {"RAW C  00 00 FF", {0x00, 0x00, 0xFF}, 3},
+    {"RAW D  F8 00 (2-byte)", {0xF8, 0x00, 0x00}, 2},
+  };
+  for (const Raw& r : raw) {
+    tft.fillScreen(TFT_BLACK);
+    tft.startWrite();
+    tft.setWindow(0, 0, 479, 199);
+    for (uint32_t i = 0; i < 480UL * 200UL; i++) {
+      for (int k = 0; k < r.n; k++) tft.writeData(r.b[k]);
+    }
+    tft.endWrite();
+    tft.setTextColor(TFT_WHITE);
+    tft.setTextDatum(middle_center);
+    tft.setFont(&fonts::FreeSansBold18pt7b);
+    tft.drawString(r.name, 240, 260);
+    Serial.printf("raw test: %s\n", r.name);
+    delay(4000);
+  }
   tft.fillScreen(TFT_BLACK);
 
   // Colour bars: should read RED, GREEN, BLUE, WHITE from left to right
