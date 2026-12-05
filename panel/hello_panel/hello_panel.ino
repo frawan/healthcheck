@@ -113,6 +113,14 @@ void setup() {
   }
   tft.fillScreen(TFT_BLACK);
 
+  // Invert test: the screen's own chip turns black into white, no data from us.
+  // White = red sub-pixels work. Cyan = the screen cannot show red (hardware fault).
+  tft.invertDisplay(true);
+  Serial.println("invert test: whole screen should be WHITE");
+  delay(5000);
+  tft.invertDisplay(false);
+  tft.fillScreen(TFT_BLACK);
+
   // Colour bars: should read RED, GREEN, BLUE, WHITE from left to right
   const uint32_t colours[] = {TFT_RED, TFT_GREEN, TFT_BLUE, TFT_WHITE};
   const char* names[] = {"RED", "GREEN", "BLUE", "WHITE"};
