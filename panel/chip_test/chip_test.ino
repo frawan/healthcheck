@@ -38,6 +38,7 @@ void setup() {
   pinMode(PIN_DC, OUTPUT);  digitalWrite(PIN_DC, HIGH);
   pinMode(PIN_RST, OUTPUT);
   SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, -1);
+  pinMode(PIN_MISO, INPUT_PULLUP);   // unconnected MISO now reads FF instead of 00
 }
 
 void loop() {
@@ -51,6 +52,7 @@ void loop() {
   sendOnly(0x11); delay(150);                    // sleep out
   sendOnly(0x29); delay(50);                     // display on
   readReg(0x0A, 2, "Power mode, after wake-up");
-  Serial.println("Power mode after wake-up should change (e.g. to 9C). All FF or all 00 = no answer.");
+  Serial.println("Power mode after wake-up should change (e.g. to 9C).");
+  Serial.println("All FF = MISO wire not connected, or chip silent. All 00 = line held low: chip likely has no power (VCC).");
   delay(4000);
 }
