@@ -3,6 +3,7 @@
 // Open Serial Monitor at 115200. A working ILI9488 answers "94 88" to the ID question.
 
 #include <SPI.h>
+#include "driver/gpio.h"
 
 const int PIN_SCK = 12, PIN_MISO = 13, PIN_MOSI = 11, PIN_CS = 10, PIN_DC = 9, PIN_RST = 8;
 
@@ -38,7 +39,7 @@ void setup() {
   pinMode(PIN_DC, OUTPUT);  digitalWrite(PIN_DC, HIGH);
   pinMode(PIN_RST, OUTPUT);
   SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, -1);
-  pinMode(PIN_MISO, INPUT_PULLUP);   // unconnected MISO now reads FF instead of 00
+  gpio_pullup_en((gpio_num_t)PIN_MISO);   // pull-up only (pinMode would detach SPI): unconnected MISO reads FF
 }
 
 void loop() {
