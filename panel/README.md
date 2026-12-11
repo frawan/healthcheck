@@ -148,3 +148,20 @@ The screens now rotate: **[alert] → [stats] → namaz → clock → [weather] 
   Ramzan "Ramzan day N, Eid in ~N days", then Eid ul-Adha. Dates come from the Umm al-Qura
   calendar (1446-1460 AH). `HIJRI_ADJ = -1` puts it one day after Saudi, as is usual in Pakistan;
   set 0 if your calendar matches Saudi. The real start always depends on moon sighting, hence "~".
+
+## Step 7: the RGB light on the board
+
+The square LED marked **RGB** (GPIO 48) shows what's going on, brightest first:
+
+| When | Light |
+|---|---|
+| An alert is on | three quick red flashes, repeating |
+| Namaz time (first 5 minutes) | soft white glow, gently pulsing |
+| 10 minutes before a namaz | slow green breathe |
+| A touch pad is pressed | quick blue blink |
+| Music playing on the laptop | slow cyan breathe |
+| Otherwise | off |
+
+Brightness and timings are at the top of `status_panel.ino` (`LED_MAX`, `LED_PRE_MIN`,
+`LED_GLOW_MIN`). If the LED stays dark, close the small **RGB** solder bridge on the back of the
+board (some YD boards ship with it open).

@@ -60,6 +60,13 @@ static const int ALERT_CPU = 90, ALERT_RAM = 90, ALERT_DISK = 95, ALERT_BAT = 20
 static const uint32_t ALERT_HOLD_MS = 30000;   // CPU / RAM must stay high this long
 static const uint32_t NET_DOWN_MS = 20000;     // internet must be down this long
 
+// Built-in RGB LED (the square chip marked RGB). On some YD boards the "RGB" solder bridge on the
+// back must be closed for it to work.
+static const int LED_PIN = 48;
+static const int LED_MAX = 50;                 // brightness 0-255; 50 is about 20%
+static const int LED_PRE_MIN = 10;             // green breathe this many minutes before a namaz
+static const int LED_GLOW_MIN = 5;             // white glow this many minutes from namaz time
+
 // Declared up here: Arduino adds function prototypes near the top of the sketch,
 // and buildCycle(..., Mode*) needs Mode to exist by then.
 enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO, M_CLOCK, M_WEATHER, M_ALERT };
@@ -991,6 +998,79 @@ void alertDraw() {
   if (alertMask & AL_NET) alertRow(y, "Internet down", "No reply for over " + String(NET_DOWN_MS / 1000) + " seconds");
 }
 
+// ---------------------------------------------------------------- RGB LED
+// Priority: alert (red strobe) > namaz time (white glow) > before namaz (green breathe)
+//           > touch pad (blue blink) > music playing (cyan breathe) > off
+uint32_t ledBlinkUntil = 0;
+uint8_t ledR = 1, ledG = 1, ledB = 1;   // last written, so we only write on a change
+
+void ledSet(int r, int g, int b) {
+  if (r == ledR && g == ledG && b == ledB) return;
+  ledR = r; ledG = g; ledB = b;
+  rgbLedWrite(LED_PIN, r, g, b);
+}
+
+// 0..1, smooth up and down over period ms
+float breathe(uint32_t period) {
+  float ph = (millis() % period) / (float)period;
+  return 0.5f - 0.5f * cos(ph * 6.2831853f);
+}
+
+// Minutes from now to the nearest namaz (not sunrise): >0 before it, <=0 after it started
+void namazOffsets(int& minsTo, int& minsSince) {
+  minsTo = 9999;
+  minsSince = 9999;
+  if (!timeValid()) return;
+  time_t now = time(nullptr);
+  tm t;
+  localtime_r(&now, &t);
+  computeDays(t);
+  int nowMin = t.tm_hour * 60 + t.tm_min;
+  for (int i = 0; i < 6; i++) {
+    if (i == 1) continue;   // sunrise is not a prayer
+    int d = evMin(today, i) - nowMin;
+    if (d > 0 && d < minsTo) minsTo = d;
+    if (d <= 0 && -d < minsSince) minsSince = -d;
+  }
+  int dF = tomorrow.fajr + 1440 - nowMin;
+  if (dF < minsTo) minsTo = dF;
+}
+
+void ledTick(bool laptop) {
+  static uint32_t last = 0;
+  if (millis() - last < 20) return;   // 50 updates a second is plenty
+  last = millis();
+
+  if (alertMask) {   // three quick red flashes, then a pause
+    uint32_t ph = millis() % 1200;
+    bool on = ph < 70 || (ph >= 180 && ph < 250) || (ph >= 360 && ph < 430);
+    int bright = LED_MAX * 2 > 255 ? 255 : LED_MAX * 2;   // alerts a bit brighter
+    ledSet(on ? bright : 0, 0, 0);
+    return;
+  }
+  int to, since;
+  namazOffsets(to, since);
+  if (since < LED_GLOW_MIN) {   // namaz time: soft white, gently pulsing
+    int v = LED_MAX * (0.5f + 0.5f * breathe(6000));
+    ledSet(v, v, v * 9 / 10);
+    return;
+  }
+  if (to <= LED_PRE_MIN) {      // getting close: slow green breathe
+    ledSet(0, LED_MAX * breathe(4000), 0);
+    return;
+  }
+  if (millis() < ledBlinkUntil) {
+    ledSet(0, 0, LED_MAX);
+    return;
+  }
+  if (laptop && val(latest, "ms") == "playing") {
+    int v = LED_MAX * breathe(3000);
+    ledSet(0, v * 7 / 10, v);
+    return;
+  }
+  ledSet(0, 0, 0);
+}
+
 // ---------------------------------------------------------------- pictures
 int photoIndex = -1;
 
@@ -1037,6 +1117,7 @@ void toast(const char* msg) {
 }
 
 void padTap(int i) {
+  ledBlinkUntil = millis() + 150;
   if (i == 0) {
     skipNow = true;
   } else if (i == 1) {
@@ -1047,6 +1128,7 @@ void padTap(int i) {
 }
 
 void padHold(int i) {
+  ledBlinkUntil = millis() + 150;
   if (i == 0) {
     frozen = !frozen;
     if (!screenOff) toast(frozen ? "Screen held" : "Rotating");
@@ -1163,6 +1245,7 @@ void loop() {
   if (!laptop) lastLoc = 0;
   wifiTick(laptop);
   padsTick();
+  ledTick(laptop);
 
   if (screenOff) {                // pad 3: screen stays black until tapped again
     delay(10);
