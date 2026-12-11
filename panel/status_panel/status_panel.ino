@@ -1263,6 +1263,9 @@ void loop() {
   else if (skipNow && mode == M_PHOTO) { drawPhoto(); modeSince = millis(); want = mode; }   // only pictures: next one
   else want = mode;
   skipNow = false;
+  static bool hadLaptop = false;
+  if (laptop && !hadLaptop) want = M_STATUS;   // run.bat just started: show the stats straight away
+  hadLaptop = laptop;
   if (alertJump) {
     alertJump = false;
     if (alertMask) want = M_ALERT;
