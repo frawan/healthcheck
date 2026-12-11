@@ -75,3 +75,21 @@ Notes:
 - Titles in non-Latin scripts (Urdu, Arabic...) can't be shown with the panel's fonts; the panel
   says "(title not in Latin letters)".
 - CPU temperature is not shown (needs admin rights on Windows).
+
+## Step 3: namaz times
+
+The panel also shows today's prayer times (start times, Karachi method, Hanafi Asr), sunrise,
+sunset and a countdown to the next prayer.
+
+- run.bat running: system stats and namaz times alternate every 10 seconds.
+- run.bat closed: namaz times only.
+- City: set `CITY`, `LAT`, `LNG` at the top of `status_panel.ino` (default Lahore).
+
+The board has no clock battery, so it needs the time from somewhere:
+- **Laptop:** run.bat sends the time every second.
+- **Wi-Fi (optional):** copy `secrets.example.h` to `secrets.h`, put in your network
+  (a phone hotspot works; it must be **2.4 GHz**) and upload again. Wi-Fi is used only to fetch
+  the time and is then switched off; it checks again every 12 hours. `secrets.h` is ignored by git.
+- Neither: the panel shows "Waiting for the time" instead of guessing.
+
+After a power cut it needs the laptop or Wi-Fi again. A DS3231 clock module would remove that need.

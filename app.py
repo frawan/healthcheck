@@ -1,5 +1,5 @@
 """
-System Status - v2.5.0
+System Status - v2.6.0
 Serves a live status page on http://127.0.0.1:8765 (this computer only).
 
 Run:  python app.py            (opens the page in your browser)
@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
@@ -678,7 +678,7 @@ def panel_line(d):
     if m.get("title") and not title:
         title = "(title not in Latin letters)"
     fields = [
-        ("host", _ascii(d.get("host"), 20)), ("time", time.strftime("%H:%M")),
+        ("host", _ascii(d.get("host"), 20)), ("time", time.strftime("%H:%M")), ("epoch", str(int(time.time()))),
         ("cpu", num(cpu.get("total"))), ("ram", num(ram.get("pct"))),
         ("ramu", num(ram.get("used_gb"), "{:.1f}")), ("ramt", num(ram.get("total_gb"), "{:.0f}")),
         ("dn", num(net.get("dn"), "{:.1f}")), ("up", num(net.get("up"), "{:.1f}")),

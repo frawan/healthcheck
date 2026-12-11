@@ -1,4 +1,9 @@
-// System Status panel - step 2: live data from the laptop over USB
+// System Status panel - live data from the laptop over USB, plus today's namaz times
+//
+// Screens: laptop connected (run.bat running) -> system stats and namaz times alternate every 10 s.
+//          no laptop -> namaz times only. No laptop and no Wi-Fi time -> "Waiting for the time".
+// Time: from the laptop (epoch field), or from the internet over Wi-Fi (optional, see secrets.example.h).
+//       The board has no clock battery: after a power cut it needs the laptop or Wi-Fi again.
 // Board : ESP32-S3-DevKitC-1 / YD-ESP32-S3 (N8R2 or N16R8)
 // Screen: 3.5" ILI9488 SPI 320x480 (KMRTM35018-SPI)
 // Library: LovyanGFX
@@ -6,13 +11,33 @@
 //
 // The laptop app (app.py) sends one line per second, for example:
 //   S|host=MYPC|time=16:30|cpu=23|ram=61|ramu=9.8|ramt=16|dn=12.5|up=1.2|inet=24|disk=54|...
-// Empty value = not available. If nothing arrives for 4 seconds the panel shows "Waiting for laptop".
+// Empty value = not available. If nothing arrives for 4 seconds the laptop counts as disconnected.
 //
 // Colours: always use uint16_t (RGB565) for colour variables. LovyanGFX reads uint32_t as RGB888,
 // so TFT_RED stored in a uint32_t shows green.
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
+#include <WiFi.h>
+#include <time.h>
+#include <sys/time.h>
+#include "prayer.h"
+
+// Optional Wi-Fi (only used to fetch the time). Copy secrets.example.h to secrets.h and fill it in.
+// secrets.h is ignored by git, so the password never goes to GitHub.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#define WIFI_PASS ""
+#endif
+
+// ---------------------------------------------------------------- settings
+static const char* CITY = "LAHORE";
+static const double LAT = 31.5204, LNG = 74.3587, TZ_HOURS = 5;   // Lahore, Pakistan Standard Time
+static const char* TZ_POSIX = "PKT-5";
+static const uint32_t SWITCH_MS = 10000;                           // stats <-> namaz every 10 s
 
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
 
@@ -114,19 +139,6 @@ void forgetDrawn() {
 }
 
 // ---------------------------------------------------------------- screens
-void drawWaiting() {
-  tft.fillScreen(TFT_BLACK);
-  tft.setTextDatum(middle_center);
-  tft.setTextColor(C_CYAN);
-  tft.setFont(&fonts::FreeSansBold18pt7b);
-  tft.drawString("System Status", 240, 120);
-  tft.setTextColor(TFT_WHITE);
-  tft.setFont(&fonts::FreeSans12pt7b);
-  tft.drawString("Waiting for the laptop...", 240, 175);
-  tft.setTextColor(C_DIM);
-  tft.setFont(&fonts::FreeSans9pt7b);
-  tft.drawString("Start run.bat on the laptop. Close Arduino Serial Monitor.", 240, 215);
-}
 
 void drawFrame() {
   forgetDrawn();
@@ -259,7 +271,253 @@ void drawData(const String& s) {
   }
 }
 
+// ---------------------------------------------------------------- time
+bool timeValid() { return time(nullptr) > 1735689600; }   // after 1 Jan 2025
+
+void setTimeFromLaptop(const String& ep) {
+  long e = ep.toInt();
+  if (e < 1735689600) return;
+  long diff = e - (long)time(nullptr);
+  if (diff > 2 || diff < -2) {
+    struct timeval tv = {(time_t)e, 0};
+    settimeofday(&tv, nullptr);
+  }
+}
+
+bool wifiOn = false;
+uint32_t wifiStartedAt = 0, wifiConnectedAt = 0, wifiNextTry = 0;
+
+void wifiStart() {
+  if (!strlen(WIFI_SSID)) return;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  configTzTime(TZ_POSIX, "pool.ntp.org", "time.google.com");
+  wifiOn = true;
+  wifiStartedAt = millis();
+  wifiConnectedAt = 0;
+  Serial.println("panel: wifi on (time only)");
+}
+
+void wifiStop() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  wifiOn = false;
+  // try again in 10 minutes if we still have no time, otherwise in 12 hours
+  wifiNextTry = millis() + (timeValid() ? 12UL * 3600 * 1000 : 10UL * 60 * 1000);
+  Serial.println(timeValid() ? "panel: wifi off, time ok" : "panel: wifi off, no time yet");
+}
+
+void wifiTick(bool laptop) {
+  if (!strlen(WIFI_SSID)) return;
+  if (wifiOn) {
+    if (WiFi.status() == WL_CONNECTED && !wifiConnectedAt) wifiConnectedAt = millis();
+    bool synced = wifiConnectedAt && millis() - wifiConnectedAt > 15000 && timeValid();
+    if (synced || millis() - wifiStartedAt > 60000) wifiStop();
+  } else if (!laptop && (long)(millis() - wifiNextTry) >= 0) {
+    wifiStart();
+  }
+}
+
+// ---------------------------------------------------------------- namaz screen
+uint16_t C_PAST, C_HILITE, C_NIGHT, C_DAY, C_SUN;
+PrayerDay today, tomorrow;
+long dayKey = -1;
+int nzMinute = -1, nzNext = -2, nzSunX = -100;
+int tlStart = 0, tlEnd = 1440;
+
+const char* EV_NAME[6] = {"Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha"};
+const char* EV_SHORT[6] = {"Fajr", "Rise", "Dhuhr", "Asr", "Set", "Isha"};
+
+int evMin(const PrayerDay& p, int i) {
+  const int v[6] = {p.fajr, p.sunrise, p.dhuhr, p.asr, p.maghrib, p.isha};
+  return v[i];
+}
+
+String hm(int m) {
+  m = ((m % 1440) + 1440) % 1440;
+  char b[8];
+  snprintf(b, sizeof(b), "%02d:%02d", m / 60, m % 60);
+  return String(b);
+}
+
+void computeDays(const tm& t) {
+  long key = (t.tm_year + 1900) * 10000L + (t.tm_mon + 1) * 100 + t.tm_mday;
+  if (key == dayKey) return;
+  dayKey = key;
+  today = prayerTimes(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, LAT, LNG, TZ_HOURS);
+  time_t tt = time(nullptr) + 86400;
+  tm t2;
+  localtime_r(&tt, &t2);
+  tomorrow = prayerTimes(t2.tm_year + 1900, t2.tm_mon + 1, t2.tm_mday, LAT, LNG, TZ_HOURS);
+  tlStart = ((today.fajr - 30) / 60) * 60;
+  tlEnd = ((today.isha + 30 + 59) / 60) * 60;
+}
+
+int tlX(int m) { return 12 + (long)(m - tlStart) * 456 / (tlEnd - tlStart); }
+
+// Day timeline: night / daylight track plus a tick and label for each time
+void drawTrack(int nextIdx) {
+  int xr = tlX(today.sunrise), xs = tlX(today.maghrib);
+  tft.fillRoundRect(12, 256, xr - 12, 4, 2, C_NIGHT);
+  tft.fillRoundRect(xr, 256, xs - xr, 4, 2, C_DAY);
+  tft.fillRoundRect(xs, 256, 468 - xs, 4, 2, C_NIGHT);
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextDatum(middle_center);
+  for (int i = 0; i < 6; i++) {
+    int x = tlX(evMin(today, i));
+    uint16_t c = (i == nextIdx) ? C_CYAN : C_DIM;
+    tft.drawFastVLine(x, 249, 18, c);
+    tft.setTextColor(c);
+    tft.drawString(EV_SHORT[i], constrain(x, 20, 460), 278);
+  }
+}
+
+void namazFrame() {
+  tft.fillScreen(TFT_BLACK);
+  tft.drawFastHLine(0, 38, 480, C_LINE);
+  tft.drawFastVLine(232, 44, 184, C_LINE);
+  tft.drawFastHLine(0, 236, 480, C_LINE);
+  nzMinute = -1;
+  nzNext = -2;
+  nzSunX = -100;
+}
+
+void namazTick() {
+  time_t now = time(nullptr);
+  tm t;
+  localtime_r(&now, &t);
+  if (t.tm_min == nzMinute) return;
+  nzMinute = t.tm_min;
+  computeDays(t);
+  int nowMin = t.tm_hour * 60 + t.tm_min;
+
+  int next = 6;   // 6 = tomorrow's Fajr
+  for (int i = 0; i < 6; i++) if (evMin(today, i) > nowMin) { next = i; break; }
+  int nextMin = next < 6 ? evMin(today, next) : tomorrow.fajr + 1440;
+  int prevMin = next == 0 ? today.isha - 1440 : evMin(today, next == 6 ? 5 : next - 1);
+  const char* nextName = EV_NAME[next < 6 ? next : 0];
+  const char* prevName = EV_NAME[next == 0 ? 5 : (next == 6 ? 5 : next - 1)];
+  int hl = next < 6 ? next : 0;   // highlighted row
+
+  // Header
+  lineS.fillSprite(TFT_BLACK);
+  lineS.setFont(&fonts::FreeSansBold12pt7b);
+  lineS.setTextDatum(middle_left);
+  lineS.setTextColor(C_CYAN);
+  lineS.drawString(CITY, 12, 19);
+  char date[24];
+  strftime(date, sizeof(date), "%a %d %b", &t);
+  lineS.setFont(&fonts::FreeSans9pt7b);
+  lineS.setTextDatum(middle_center);
+  lineS.setTextColor(C_DIM);
+  lineS.drawString(date, 240, 19);
+  lineS.setFont(&fonts::FreeSansBold12pt7b);
+  lineS.setTextDatum(middle_right);
+  lineS.setTextColor(TFT_WHITE);
+  lineS.drawString(hm(nowMin).c_str(), 468, 19);
+  lineS.pushSprite(0, 0);
+
+  // Next prayer name, time and the list: only when the next prayer changes
+  if (next != nzNext) {
+    nzNext = next;
+    tft.fillRect(0, 40, 231, 120, TFT_BLACK);
+    tft.setTextDatum(top_left);
+    tft.setFont(&fonts::FreeSansBold9pt7b);
+    tft.setTextColor(C_CYAN);
+    tft.drawString(next == 1 ? "NEXT" : "NEXT PRAYER", 14, 48);
+    tft.setFont(&fonts::FreeSansBold18pt7b);
+    tft.setTextColor(TFT_WHITE);
+    tft.drawString(nextName, 14, 68);
+    tft.setFont(&fonts::FreeSansBold24pt7b);
+    tft.drawString(hm(nextMin).c_str(), 14, 104);
+
+    tft.fillRect(234, 40, 246, 195, TFT_BLACK);
+    for (int i = 0; i < 6; i++) {
+      int y = 44 + i * 31;
+      bool isNext = (i == hl);
+      bool past = !isNext && (next == 6 || i < next);
+      if (isNext) {
+        tft.fillRect(240, y, 236, 28, C_HILITE);
+        tft.fillRect(240, y, 3, 28, C_CYAN);
+      }
+      tft.setFont(isNext ? &fonts::FreeSansBold12pt7b : &fonts::FreeSans12pt7b);
+      tft.setTextColor(isNext ? (uint16_t)TFT_WHITE : (past ? C_PAST : C_LABEL));
+      tft.setTextDatum(middle_left);
+      tft.drawString(EV_NAME[i], 252, y + 14);
+      tft.setTextDatum(middle_right);
+      int m = (next == 6 && i == 0) ? tomorrow.fajr : evMin(today, i);
+      tft.drawString(hm(m).c_str(), 468, y + 14);
+    }
+
+    tft.fillRect(0, 238, 480, 82, TFT_BLACK);
+    drawTrack(next < 6 ? next : -1);
+    int day = today.maghrib - today.sunrise;
+    String foot = "Sunrise " + hm(today.sunrise) + "    Sunset " + hm(today.maghrib) +
+                  "    Daylight " + String(day / 60) + "h " + (day % 60 < 10 ? "0" : "") + String(day % 60) + "m";
+    tft.setFont(&fonts::FreeSans9pt7b);
+    tft.setTextDatum(middle_center);
+    tft.setTextColor(C_DIM);
+    tft.drawString(foot.c_str(), 240, 304);
+    nzSunX = -100;
+  }
+
+  // Countdown, progress bar and caption (every minute)
+  int left = nextMin - nowMin;
+  char cd[24];
+  if (left < 60) snprintf(cd, sizeof(cd), "in %d min", left);
+  else snprintf(cd, sizeof(cd), "in %d h %02d min", left / 60, left % 60);
+  tft.fillRect(10, 156, 220, 30, TFT_BLACK);
+  tft.setTextDatum(top_left);
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  tft.setTextColor(C_GREEN);
+  tft.drawString(cd, 14, 158);
+  int span = nextMin - prevMin;
+  int done = span > 0 ? constrain((long)(nowMin - prevMin) * 200 / span, 0, 200) : 0;
+  tft.fillRect(14, 192, 200, 8, C_TRACK);
+  tft.fillRect(14, 192, done, 8, C_GREEN);
+  tft.fillRect(10, 204, 220, 24, TFT_BLACK);
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextColor(C_DIM);
+  String cap = String(prevName) + " " + hm(prevMin) + " to " + nextName + " " + hm(nextMin);
+  tft.drawString(cap.c_str(), 14, 208);
+
+  // Sun on the timeline: move only the dot, redrawing the small strip it leaves
+  int sx = (nowMin >= tlStart && nowMin <= tlEnd) ? tlX(nowMin) : -100;
+  if (sx != nzSunX) {
+    if (nzSunX > -100) {
+      tft.setClipRect(nzSunX - 10, 246, 20, 24);
+      tft.fillRect(nzSunX - 10, 246, 20, 24, TFT_BLACK);
+      drawTrack(next < 6 ? next : -1);
+      tft.clearClipRect();
+    }
+    if (sx > -100) {
+      tft.fillCircle(sx, 258, 7, C_SUN);
+      tft.drawCircle(sx, 258, 8, TFT_BLACK);
+    }
+    nzSunX = sx;
+  }
+}
+
+void drawNoTime() {
+  tft.fillScreen(TFT_BLACK);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(C_CYAN);
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  tft.drawString("Waiting for the time", 240, 120);
+  tft.setTextColor(TFT_WHITE);
+  tft.setFont(&fonts::FreeSans12pt7b);
+  tft.drawString("Start run.bat on the laptop,", 240, 170);
+  tft.drawString(strlen(WIFI_SSID) ? "or turn on the phone hotspot." : "or set up Wi-Fi (secrets.h).", 240, 200);
+  tft.setTextColor(C_DIM);
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.drawString("Without a clock battery the board can't know today's date by itself.", 240, 245);
+}
+
 // ---------------------------------------------------------------- setup / loop
+enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME };
+Mode mode = M_NONE;
+uint32_t modeSince = 0;
+
 void setup() {
   Serial.begin(115200);
   delay(300);
@@ -277,6 +535,14 @@ void setup() {
   C_GREEN = tft.color565(52, 211, 153);
   C_AMBER = tft.color565(251, 191, 36);
   C_RED = tft.color565(248, 113, 113);
+  C_PAST = tft.color565(110, 119, 135);
+  C_HILITE = tft.color565(12, 58, 72);
+  C_NIGHT = tft.color565(43, 58, 107);
+  C_DAY = tft.color565(242, 179, 61);
+  C_SUN = tft.color565(255, 210, 90);
+
+  setenv("TZ", TZ_POSIX, 1);
+  tzset();
 
   gauge.setColorDepth(16);
   lineS.setColorDepth(16);
@@ -285,8 +551,7 @@ void setup() {
   bool ok = gauge.createSprite(156, 156) && lineS.createSprite(480, 36) &&
             rowS.createSprite(156, 24) && statS.createSprite(330, 20);
   Serial.printf("panel: sprites %s\n", ok ? "ok" : "FAILED (not enough memory)");
-  drawWaiting();
-  Serial.println("panel: waiting screen drawn");
+  wifiStart();   // only if Wi-Fi is set up in secrets.h
 }
 
 void loop() {
@@ -303,19 +568,42 @@ void loop() {
     }
   }
 
+  bool fresh = haveNew;
   if (haveNew) {
     haveNew = false;
     lastData = millis();
-    if (waiting) {
-      waiting = false;
-      drawFrame();
-    }
-    drawData(latest);
+    waiting = false;
+    setTimeFromLaptop(val(latest, "epoch"));
+  }
+  if (!waiting && millis() - lastData > 4000) waiting = true;
+  bool laptop = !waiting;
+  wifiTick(laptop);
+
+  // Which screen?
+  Mode want;
+  if (laptop) {
+    if (!timeValid()) want = M_STATUS;
+    else if (mode != M_STATUS && mode != M_NAMAZ) want = M_STATUS;
+    else if (millis() - modeSince >= SWITCH_MS) want = (mode == M_STATUS) ? M_NAMAZ : M_STATUS;
+    else want = mode;
+  } else {
+    want = timeValid() ? M_NAMAZ : M_NOTIME;
   }
 
-  if (!waiting && millis() - lastData > 4000) {
-    waiting = true;
-    drawWaiting();
+  if (want != mode) {
+    mode = want;
+    modeSince = millis();
+    if (mode == M_STATUS) {
+      drawFrame();
+      if (latest.length()) drawData(latest);
+    } else if (mode == M_NAMAZ) {
+      namazFrame();
+    } else {
+      drawNoTime();
+    }
+  } else if (mode == M_STATUS && fresh) {
+    drawData(latest);
   }
+  if (mode == M_NAMAZ) namazTick();
   delay(10);
 }
