@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.7.0"
+VERSION = "2.8.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
@@ -682,14 +682,81 @@ def panel_line(d):
         ("cpu", num(cpu.get("total"))), ("ram", num(ram.get("pct"))),
         ("ramu", num(ram.get("used_gb"), "{:.1f}")), ("ramt", num(ram.get("total_gb"), "{:.0f}")),
         ("dn", num(net.get("dn"), "{:.1f}")), ("up", num(net.get("up"), "{:.1f}")),
-        ("inet", num(net.get("inet_ms"))), ("disk", num(c.get("pct")) if c else ""),
+        ("inet", num(net.get("inet_ms"))),
+        ("inetok", "1" if net.get("inet_ms") is not None else ("0" if net.get("inet_note") in ("no reply", "not connected") else "")),
+        ("disk", num(c.get("pct")) if c else ""),
         ("gpu", num(gpu.get("pct"))),
         ("bat", num(bat.get("pct")) if bat.get("present") else ""),
         ("batst", _bat_word(bat.get("state")) if bat.get("present") else ""),
         ("mapp", _ascii(m.get("app"), 16)), ("mt", title), ("ma", _ascii(m.get("artist"), 40)),
         ("ms", _ascii(m.get("state"), 10)),
     ]
+    if WEATHER:
+        fields += WEATHER.fields()
     return "S|" + "|".join(f"{k}={v}" for k, v in fields) + "\n"
+
+
+class Weather:
+    """Weather for the panel's city from Open-Meteo (free, no account or key). The panel tells us its
+    location ('L|lat=..|lng=..'); we fetch every 15 minutes, and only while the panel is connected."""
+    URL = ("https://api.open-meteo.com/v1/forecast?latitude={lat:.4f}&longitude={lng:.4f}"
+           "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code"
+           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+           "&timezone=auto&forecast_days=3")
+    EVERY = 15 * 60
+
+    def __init__(self):
+        self.loc = None
+        self.line = ""
+        self.at = 0
+        self.tried = 0.0
+
+    def set_location(self, text):
+        try:
+            parts = dict(kv.split("=", 1) for kv in text.split("|")[1:])
+            lat, lng = float(parts["lat"]), float(parts["lng"])
+        except (ValueError, KeyError):
+            return
+        if -90 <= lat <= 90 and -180 <= lng <= 180:
+            self.loc = (lat, lng)
+
+    def fields(self):
+        if not self.line or time.time() - self.at > 3 * 3600:
+            return []
+        return [("w", self.line), ("wat", str(int(self.at)))]
+
+    def _fetch(self):
+        import urllib.request
+        lat, lng = self.loc
+        req = urllib.request.Request(self.URL.format(lat=lat, lng=lng), headers={"User-Agent": "SystemStatus/" + VERSION})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            j = json.loads(r.read(200_000).decode("utf-8"))
+        cur, day = j["current"], j["daily"]
+
+        def n(v, fmt="{:.1f}"):
+            return fmt.format(v) if isinstance(v, (int, float)) else "-1"
+        rain = (day.get("precipitation_probability_max") or [None])[0]
+        head = ",".join([n(cur["temperature_2m"]), n(cur["apparent_temperature"]),
+                         n(cur["relative_humidity_2m"], "{:.0f}"), n(cur["wind_speed_10m"]),
+                         n(cur["weather_code"], "{:.0f}"), n(rain, "{:.0f}")])
+        days = [",".join([n(day["temperature_2m_max"][i], "{:.0f}"), n(day["temperature_2m_min"][i], "{:.0f}"),
+                          n(day["weather_code"][i], "{:.0f}")]) for i in range(3)]
+        self.line = ";".join([head] + days)
+        self.at = time.time()
+
+    def run(self):
+        while True:
+            busy = PANEL is not None and PANEL.state.startswith("connected")
+            if busy and self.loc and time.time() - self.at > self.EVERY and time.time() - self.tried > 120:
+                self.tried = time.time()
+                try:
+                    self._fetch()
+                except Exception:
+                    pass        # no internet or the service is down: the panel just skips the weather screen
+            time.sleep(10)
+
+
+WEATHER = None
 
 
 class PanelLink:
@@ -717,6 +784,8 @@ class PanelLink:
             line = line.strip().decode("ascii", "ignore")
             if line.startswith("B|media=") and MEDIA:
                 MEDIA.command(line[len("B|media="):])
+            elif line.startswith("L|") and WEATHER:
+                WEATHER.set_location(line)
         return buf[-200:]                          # never let a half line grow without limit
 
     def run(self):
@@ -1129,9 +1198,11 @@ def main():
     threading.Thread(target=s.run, daemon=True).start()
     threading.Thread(target=s.run_net, daemon=True).start()
     threading.Thread(target=s.run_inet, daemon=True).start()
-    global PHONE, MEDIA, PANEL
+    global PHONE, MEDIA, PANEL, WEATHER
     MEDIA = Media(s)
     threading.Thread(target=MEDIA.run, daemon=True).start()
+    WEATHER = Weather()
+    threading.Thread(target=WEATHER.run, daemon=True).start()
     PANEL = PanelLink(s)
     threading.Thread(target=PANEL.run, daemon=True).start()
     PHONE = PhoneLink()

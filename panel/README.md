@@ -131,3 +131,20 @@ are not touched.
 - Pad 2 needs run.bat running (v2.7.0 or later): the panel sends the command over USB and the
   app presses the media key, the same as the buttons on the page.
 - Pads 2 and 3 need run.bat running (v2.7.0 or later).
+
+## Step 6: alerts, big clock, weather, Ramzan / Eid countdown
+
+The screens now rotate: **[alert] → [stats] → namaz → clock → [weather] → [pictures]**, every
+10 seconds. Screens in brackets appear only when they have something to show.
+
+- **Alerts** (laptop connected): CPU or RAM at 90% or more for 30 s, disk C: at 95% or more,
+  battery at 20% or less while on battery, or no internet for 20 s. A new alert jumps straight to
+  the red alert screen. Limits are at the top of `status_panel.ino`.
+- **Big clock**: time, date, Hijri date and the next prayer. `CLOCK_24H` switches 12/24 hour.
+- **Weather** from Open-Meteo (free, no account or key). With run.bat the laptop fetches it every
+  15 minutes; without the laptop the board fetches it over the hotspot every 30 minutes (the
+  hotspot must be on). The screen is skipped if the weather is more than 3 hours old.
+- **Hijri date and countdown** at the bottom of the namaz screen: "Ramzan in ~N days", during
+  Ramzan "Ramzan day N, Eid in ~N days", then Eid ul-Adha. Dates come from the Umm al-Qura
+  calendar (1446-1460 AH). `HIJRI_ADJ = -1` puts it one day after Saudi, as is usual in Pakistan;
+  set 0 if your calendar matches Saudi. The real start always depends on moon sighting, hence "~".

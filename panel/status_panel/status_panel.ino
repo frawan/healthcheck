@@ -1,7 +1,10 @@
-// System Status panel - live data from the laptop over USB, plus today's namaz times
+// System Status panel - live data from the laptop over USB, namaz times, clock, weather, pictures
 //
-// Screens: laptop connected (run.bat running) -> system stats and namaz times alternate every 10 s.
-//          no laptop -> namaz times only. No laptop and no Wi-Fi time -> "Waiting for the time".
+// Screens, every 10 s: [alert] -> [stats] -> namaz -> clock -> [weather] -> [pictures]
+//   alert: only while something is wrong on the laptop (CPU/RAM high, disk full, battery low, no internet)
+//   stats: only while the laptop is connected (run.bat running)
+//   weather: only when fresh weather is known (from run.bat, or over the hotspot)
+// Touch pads: 1 next screen / hold screen, 2 play-pause / next track, 3 volume up / down.
 // Time: from the laptop (epoch field), or from the internet over Wi-Fi (optional, see secrets.example.h).
 //       The board has no clock battery: after a power cut it needs the laptop or Wi-Fi again.
 // Board : ESP32-S3-DevKitC-1 / YD-ESP32-S3 (N8R2 or N16R8)
@@ -21,7 +24,9 @@
 #include <WiFi.h>
 #include <time.h>
 #include <sys/time.h>
+#include <HTTPClient.h>
 #include "prayer.h"
+#include "hijri.h"
 
 // Optional Wi-Fi (only used to fetch the time). Copy secrets.example.h to secrets.h and fill it in.
 // secrets.h is ignored by git, so the password never goes to GitHub.
@@ -47,10 +52,17 @@ static const char* CITY = "LAHORE";
 static const double LAT = 31.5204, LNG = 74.3587, TZ_HOURS = 5;   // Lahore, Pakistan Standard Time
 static const char* TZ_POSIX = "PKT-5";
 static const uint32_t SWITCH_MS = 10000;                           // next screen every 10 s
+static const int HIJRI_ADJ = -1;      // -1 = one day after Saudi (usual in Pakistan), 0 = same as Saudi
+static const bool CLOCK_24H = false;  // big clock: false = 3:45 PM, true = 15:45
+
+// Alerts (only while the laptop is connected)
+static const int ALERT_CPU = 90, ALERT_RAM = 90, ALERT_DISK = 95, ALERT_BAT = 20;   // percent
+static const uint32_t ALERT_HOLD_MS = 30000;   // CPU / RAM must stay high this long
+static const uint32_t NET_DOWN_MS = 20000;     // internet must be down this long
 
 // Declared up here: Arduino adds function prototypes near the top of the sketch,
 // and buildCycle(..., Mode*) needs Mode to exist by then.
-enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO };
+enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO, M_CLOCK, M_WEATHER, M_ALERT };
 
 // Touch pads (TTP223). Each pad is powered from its own pin, so no breadboard is needed.
 //   pad:          1 screen   2 media   3 volume
@@ -290,6 +302,120 @@ void drawData(const String& s) {
   }
 }
 
+// ---------------------------------------------------------------- weather data
+// From the laptop (run.bat fetches it) or, without the laptop, over the hotspot.
+// Source: Open-Meteo (free, no account or key).
+struct Weather {
+  bool ok = false;
+  float t = 0, feels = 0, wind = 0;
+  int hum = 0, code = 0, rain = -1;
+  int dMax[3] = {0, 0, 0}, dMin[3] = {0, 0, 0}, dCode[3] = {0, 0, 0};
+  time_t at = 0;   // when it was fetched
+};
+Weather wx;
+
+bool weatherFresh() { return wx.ok && timeValid() && time(nullptr) - wx.at < 3 * 3600; }
+
+// Laptop format: "t,feels,hum,wind,code,rain;max,min,code;max,min,code;max,min,code"
+void weatherFromLaptop(const String& w, const String& at) {
+  if (!w.length()) return;
+  time_t a = (time_t)at.toInt();
+  if (a == wx.at) return;   // nothing new
+  Weather n;
+  int part = 0, start = 0;
+  for (int i = 0; i <= (int)w.length(); i++) {
+    if (i == (int)w.length() || w[i] == ';') {
+      String seg = w.substring(start, i);
+      float v[6] = {0, 0, 0, 0, 0, 0};
+      int k = 0, s2 = 0;
+      for (int j = 0; j <= (int)seg.length() && k < 6; j++) {
+        if (j == (int)seg.length() || seg[j] == ',') {
+          v[k++] = seg.substring(s2, j).toFloat();
+          s2 = j + 1;
+        }
+      }
+      if (part == 0) {
+        if (k < 6) return;
+        n.t = v[0]; n.feels = v[1]; n.hum = (int)v[2]; n.wind = v[3]; n.code = (int)v[4]; n.rain = (int)v[5];
+      } else if (part <= 3 && k >= 3) {
+        n.dMax[part - 1] = lround(v[0]); n.dMin[part - 1] = lround(v[1]); n.dCode[part - 1] = (int)v[2];
+      }
+      part++;
+      start = i + 1;
+    }
+  }
+  n.ok = part >= 4;
+  n.at = a;
+  if (n.ok) wx = n;
+}
+
+float jsonNum(const String& j, int from, const char* key, bool& ok) {
+  String k = String("\"") + key + "\":";
+  int i = j.indexOf(k, from);
+  if (i < 0) { ok = false; return 0; }
+  i += k.length();
+  if (j.startsWith("null", i)) { ok = false; return 0; }
+  return j.substring(i, i + 12).toFloat();
+}
+
+int jsonArr(const String& j, int from, const char* key, float* out, int n) {
+  String k = String("\"") + key + "\":[";
+  int i = j.indexOf(k, from);
+  if (i < 0) return 0;
+  i += k.length();
+  int c = 0;
+  while (c < n) {
+    out[c++] = j.startsWith("null", i) ? -1 : j.substring(i, i + 12).toFloat();
+    int comma = j.indexOf(',', i), close = j.indexOf(']', i);
+    if (close < 0 || comma < 0 || comma > close) break;
+    i = comma + 1;
+  }
+  return c;
+}
+
+bool weatherFetchBoard() {
+  char url[320];
+  snprintf(url, sizeof(url),
+           "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+           "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code"
+           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+           "&timezone=auto&forecast_days=3",
+           LAT, LNG);
+  HTTPClient http;
+  http.setTimeout(8000);
+  if (!http.begin(url)) return false;
+  int code = http.GET();
+  if (code != 200) {
+    http.end();
+    Serial.printf("panel: weather failed (%d)\n", code);
+    return false;
+  }
+  String j = http.getString();
+  http.end();
+  int c = j.indexOf("\"current\":{"), d = j.indexOf("\"daily\":{");
+  if (c < 0 || d < 0) return false;
+  bool ok = true;
+  Weather n;
+  n.t = jsonNum(j, c, "temperature_2m", ok);
+  n.feels = jsonNum(j, c, "apparent_temperature", ok);
+  n.hum = (int)jsonNum(j, c, "relative_humidity_2m", ok);
+  n.wind = jsonNum(j, c, "wind_speed_10m", ok);
+  n.code = (int)jsonNum(j, c, "weather_code", ok);
+  float mx[3], mn[3], wc[3], rp[3];
+  if (jsonArr(j, d, "temperature_2m_max", mx, 3) < 3 || jsonArr(j, d, "temperature_2m_min", mn, 3) < 3 ||
+      jsonArr(j, d, "weather_code", wc, 3) < 3) return false;
+  n.rain = jsonArr(j, d, "precipitation_probability_max", rp, 3) > 0 ? (int)rp[0] : -1;
+  for (int i = 0; i < 3; i++) {
+    n.dMax[i] = lround(mx[i]); n.dMin[i] = lround(mn[i]); n.dCode[i] = (int)wc[i];
+  }
+  if (!ok) return false;
+  n.ok = true;
+  n.at = time(nullptr);
+  wx = n;
+  Serial.println("panel: weather updated");
+  return true;
+}
+
 // ---------------------------------------------------------------- time
 bool timeValid() { return time(nullptr) > 1735689600; }   // after 1 Jan 2025
 
@@ -314,15 +440,15 @@ void wifiStart() {
   wifiOn = true;
   wifiStartedAt = millis();
   wifiConnectedAt = 0;
-  Serial.println("panel: wifi on (time only)");
+  Serial.println("panel: wifi on (time and weather)");
 }
 
 void wifiStop() {
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   wifiOn = false;
-  // try again in 10 minutes if we still have no time, otherwise in 12 hours
-  wifiNextTry = millis() + (timeValid() ? 12UL * 3600 * 1000 : 10UL * 60 * 1000);
+  // again in 10 minutes if we still have no time, otherwise in 30 minutes for fresh weather
+  wifiNextTry = millis() + (timeValid() ? 30UL * 60 * 1000 : 10UL * 60 * 1000);
   Serial.println(timeValid() ? "panel: wifi off, time ok" : "panel: wifi off, no time yet");
 }
 
@@ -331,6 +457,7 @@ void wifiTick(bool laptop) {
   if (wifiOn) {
     if (WiFi.status() == WL_CONNECTED && !wifiConnectedAt) wifiConnectedAt = millis();
     bool synced = wifiConnectedAt && millis() - wifiConnectedAt > 15000 && timeValid();
+    if (synced) weatherFetchBoard();   // takes a second or two
     if (synced || millis() - wifiStartedAt > 60000) wifiStop();
   } else if (!laptop && (long)(millis() - wifiNextTry) >= 0) {
     wifiStart();
@@ -370,6 +497,58 @@ void computeDays(const tm& t) {
   tomorrow = prayerTimes(t2.tm_year + 1900, t2.tm_mon + 1, t2.tm_mday, LAT, LNG, TZ_HOURS);
   tlStart = ((today.fajr - 30) / 60) * 60;
   tlEnd = ((today.isha + 30 + 59) / 60) * 60;
+}
+
+// ---- Hijri date and the Ramzan / Eid countdown (shown on the namaz and clock screens)
+bool hijriOf(const tm& t, int& y, int& m, int& d) {
+  return hijriFromDay(civilDay(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday), HIJRI_ADJ, y, m, d);
+}
+
+String hijriText(const tm& t) {
+  int y, m, d;
+  if (!hijriOf(t, y, m, d)) return "";
+  return String(d) + " " + HIJRI_MONTH[m - 1] + " " + String(y);
+}
+
+String eventText(const tm& t) {
+  int y, m, d;
+  if (!hijriOf(t, y, m, d)) return "";
+  long today = civilDay(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+  char b[48];
+  long n;
+  if (m < 9 || (m == 12 && d > 13)) {
+    int ry = m < 9 ? y : y + 1;
+    long st = hijriMonthStart(ry, 9, HIJRI_ADJ);
+    if (st < 0) return "";
+    n = st - today;
+    if (n == 1) return "Ramzan from tomorrow (moon sighting)";
+    snprintf(b, sizeof(b), "Ramzan in ~%ld days", n);
+  } else if (m == 9) {
+    long st = hijriMonthStart(y, 10, HIJRI_ADJ);
+    if (st < 0) return "";
+    snprintf(b, sizeof(b), "Ramzan day %d   Eid in ~%ld days", d, st - today);
+  } else if (m == 10 && d <= 3) {
+    return "Eid ul-Fitr Mubarak";
+  } else if (m < 12 || d < 10) {
+    long st = hijriMonthStart(y, 12, HIJRI_ADJ);
+    if (st < 0) return "";
+    n = st + 9 - today;
+    if (n == 1) return "Eid ul-Adha tomorrow";
+    snprintf(b, sizeof(b), "Eid ul-Adha in ~%ld days", n);
+  } else {
+    return "Eid ul-Adha Mubarak";
+  }
+  return String(b);
+}
+
+// Next prayer from now: index 0..5 in today, 6 = tomorrow's Fajr. Minutes after today's midnight.
+int nextPrayer(int nowMin, int& nextMin) {
+  for (int i = 0; i < 6; i++) {
+    if (i == 1) continue;   // sunrise is not a prayer
+    if (evMin(today, i) > nowMin) { nextMin = evMin(today, i); return i; }
+  }
+  nextMin = tomorrow.fajr + 1440;
+  return 6;
 }
 
 int tlX(int m) { return 12 + (long)(m - tlStart) * 456 / (tlEnd - tlStart); }
@@ -470,13 +649,13 @@ void namazTick() {
 
     tft.fillRect(0, 238, 480, 82, TFT_BLACK);
     drawTrack(next < 6 ? next : -1);
-    int day = today.maghrib - today.sunrise;
-    String foot = "Sunrise " + hm(today.sunrise) + "    Sunset " + hm(today.maghrib) +
-                  "    Daylight " + String(day / 60) + "h " + (day % 60 < 10 ? "0" : "") + String(day % 60) + "m";
     tft.setFont(&fonts::FreeSans9pt7b);
-    tft.setTextDatum(middle_center);
-    tft.setTextColor(C_DIM);
-    tft.drawString(foot.c_str(), 240, 304);
+    tft.setTextDatum(middle_left);
+    tft.setTextColor(C_SOFT);
+    tft.drawString(hijriText(t).c_str(), 12, 304);
+    tft.setTextDatum(middle_right);
+    tft.setTextColor(C_AMBER);
+    tft.drawString(eventText(t).c_str(), 468, 304);
     nzSunX = -100;
   }
 
@@ -530,6 +709,286 @@ void drawNoTime() {
   tft.setTextColor(C_DIM);
   tft.setFont(&fonts::FreeSans9pt7b);
   tft.drawString("Without a clock battery the board can't know today's date by itself.", 240, 245);
+}
+
+// ---------------------------------------------------------------- big clock screen
+int clkMin = -1, clkSec = -1;
+
+void clockFrame() {
+  tft.fillScreen(TFT_BLACK);
+  clkMin = -1;
+  clkSec = -1;
+}
+
+void clockTick() {
+  time_t now = time(nullptr);
+  tm t;
+  localtime_r(&now, &t);
+  if (t.tm_sec == clkSec) return;
+  clkSec = t.tm_sec;
+
+  if (t.tm_min != clkMin) {
+    clkMin = t.tm_min;
+    computeDays(t);
+    int h = t.tm_hour;
+    const char* ampm = "";
+    if (!CLOCK_24H) {
+      ampm = h < 12 ? "AM" : "PM";
+      h = h % 12;
+      if (h == 0) h = 12;
+    }
+    char hhmm[8];
+    snprintf(hhmm, sizeof(hhmm), CLOCK_24H ? "%02d:%02d" : "%d:%02d", h, t.tm_min);
+
+    tft.fillRect(0, 10, 480, 270, TFT_BLACK);
+    tft.setFont(&fonts::Font7);          // seven-segment digits
+    tft.setTextSize(2.2);
+    tft.setTextColor(TFT_WHITE);
+    int w = tft.textWidth(hhmm);
+    int ampmW = CLOCK_24H ? 0 : 50;
+    int x = (480 - w - ampmW) / 2;
+    tft.setTextDatum(top_left);
+    tft.drawString(hhmm, x, 24);
+    tft.setTextSize(1);
+    if (!CLOCK_24H) {
+      tft.setFont(&fonts::FreeSansBold12pt7b);
+      tft.setTextColor(C_CYAN);
+      tft.drawString(ampm, x + w + 10, 104);
+    }
+
+    char date[40];
+    strftime(date, sizeof(date), "%A, %d %B %Y", &t);
+    tft.setTextDatum(middle_center);
+    tft.setFont(&fonts::FreeSansBold12pt7b);
+    tft.setTextColor(C_LABEL);
+    tft.drawString(date, 240, 170);
+    tft.setFont(&fonts::FreeSans12pt7b);
+    tft.setTextColor(C_SOFT);
+    tft.drawString(hijriText(t).c_str(), 240, 202);
+
+    int nowMin = t.tm_hour * 60 + t.tm_min, nextMin;
+    int nx = nextPrayer(nowMin, nextMin);
+    int left = nextMin - nowMin;
+    char np[48];
+    if (left < 60) snprintf(np, sizeof(np), "%s %s   in %d min", EV_NAME[nx < 6 ? nx : 0], hm(nextMin).c_str(), left);
+    else snprintf(np, sizeof(np), "%s %s   in %d h %02d min", EV_NAME[nx < 6 ? nx : 0], hm(nextMin).c_str(), left / 60, left % 60);
+    tft.setFont(&fonts::FreeSansBold12pt7b);
+    tft.setTextColor(C_GREEN);
+    tft.drawString(np, 240, 240);
+    tft.fillRect(40, 296, 400, 6, C_TRACK);
+  }
+  // seconds bar
+  int sw = (clkSec + 1) * 400 / 60;
+  tft.fillRect(40, 296, sw, 6, C_CYAN);
+  if (sw < 400) tft.fillRect(40 + sw, 296, 400 - sw, 6, C_TRACK);
+}
+
+// ---------------------------------------------------------------- weather screen
+time_t wxDrawn = 0;
+
+const char* wxText(int c) {
+  if (c == 0) return "Clear sky";
+  if (c == 1) return "Mostly clear";
+  if (c == 2) return "Partly cloudy";
+  if (c == 3) return "Cloudy";
+  if (c == 45 || c == 48) return "Fog";
+  if (c >= 51 && c <= 57) return "Drizzle";
+  if (c >= 61 && c <= 67) return "Rain";
+  if (c >= 71 && c <= 77) return "Snow";
+  if (c >= 80 && c <= 82) return "Showers";
+  if (c == 85 || c == 86) return "Snow showers";
+  if (c >= 95) return "Thunderstorm";
+  return "Weather";
+}
+
+// Simple drawn icon, centre (x, y), size r (about the sun's radius)
+void wxIcon(int x, int y, int r, int c) {
+  uint16_t cloud = tft.color565(205, 214, 228), grey = tft.color565(150, 160, 175);
+  bool sun = c <= 2, clouds = c >= 1, fog = c == 45 || c == 48;
+  if (fog) {
+    for (int i = 0; i < 4; i++) tft.fillRoundRect(x - r - 4, y - r + i * (r / 2 + 2), 2 * r + 8, r / 4 + 1, 2, grey);
+    return;
+  }
+  if (sun) {
+    int sx = clouds ? x - r / 2 : x, sy = clouds ? y - r / 2 : y, sr = clouds ? r * 2 / 3 : r * 3 / 4;
+    for (int a = 0; a < 360; a += 45) {
+      float rad = a * 0.0174533f;
+      tft.drawLine(sx + cos(rad) * (sr + 3), sy + sin(rad) * (sr + 3), sx + cos(rad) * (sr + r / 3 + 3),
+                   sy + sin(rad) * (sr + r / 3 + 3), C_SUN);
+    }
+    tft.fillCircle(sx, sy, sr, C_SUN);
+  }
+  if (clouds) {
+    uint16_t cc = c >= 51 ? grey : cloud;
+    tft.fillCircle(x - r / 2, y + r / 5, r / 2, cc);
+    tft.fillCircle(x + r / 6, y - r / 6, r * 2 / 3, cc);
+    tft.fillCircle(x + r * 3 / 4, y + r / 5, r / 2, cc);
+    tft.fillRoundRect(x - r, y + r / 5, 2 * r + r / 4, r / 2, r / 4, cc);
+  }
+  int by = y + r * 3 / 4 + 4;
+  if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) {
+    for (int i = -1; i <= 1; i++) tft.drawLine(x + i * r / 2, by, x + i * r / 2 - 4, by + r / 2, C_CYAN);
+  } else if ((c >= 71 && c <= 77) || c == 85 || c == 86) {
+    for (int i = -1; i <= 1; i++) tft.fillCircle(x + i * r / 2, by + r / 4, 2, TFT_WHITE);
+  } else if (c >= 95) {
+    tft.fillTriangle(x, by, x - r / 4, by + r / 3, x + r / 8, by + r / 3, C_AMBER);
+    tft.fillTriangle(x - r / 8, by + r / 3, x + r / 4, by + r / 3, x - r / 8, by + r * 2 / 3, C_AMBER);
+  }
+}
+
+void degreeAfter(int xRight, int yTop, int rad, uint16_t col) {
+  tft.drawCircle(xRight + rad + 3, yTop + rad + 2, rad, col);
+  tft.drawCircle(xRight + rad + 3, yTop + rad + 2, rad - 1, col);
+}
+
+void weatherDraw() {
+  wxDrawn = wx.at;
+  tft.fillScreen(TFT_BLACK);
+  tft.drawFastHLine(0, 38, 480, C_LINE);
+  tft.drawFastHLine(0, 236, 480, C_LINE);
+  tft.drawFastVLine(240, 44, 184, C_LINE);
+
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  tft.setTextDatum(middle_left);
+  tft.setTextColor(C_CYAN);
+  tft.drawString("WEATHER", 12, 19);
+  tft.setTextDatum(middle_center);
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextColor(C_DIM);
+  tft.drawString(CITY, 240, 19);
+  tm at;
+  localtime_r(&wx.at, &at);
+  char upd[24];
+  strftime(upd, sizeof(upd), "updated %H:%M", &at);
+  tft.setTextDatum(middle_right);
+  tft.drawString(upd, 468, 19);
+
+  // Now: icon, big temperature, condition
+  wxIcon(62, 100, 30, wx.code);
+  char tbuf[8];
+  snprintf(tbuf, sizeof(tbuf), "%d", (int)lround(wx.t));
+  tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextSize(1.4);
+  tft.setTextDatum(top_left);
+  tft.setTextColor(TFT_WHITE);
+  tft.drawString(tbuf, 112, 60);
+  degreeAfter(112 + tft.textWidth(tbuf), 64, 6, TFT_WHITE);
+  tft.setTextSize(1);
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  tft.setTextColor(C_LABEL);
+  tft.drawString(wxText(wx.code), 14, 160);
+  char fl[24];
+  snprintf(fl, sizeof(fl), "Feels like %d", (int)lround(wx.feels));
+  tft.setFont(&fonts::FreeSans12pt7b);
+  tft.setTextColor(C_DIM);
+  tft.drawString(fl, 14, 194);
+  degreeAfter(14 + tft.textWidth(fl), 196, 3, C_DIM);
+
+  // Details
+  const char* lab[4] = {"Humidity", "Wind", "Rain today", "Today"};
+  char v[4][24];
+  snprintf(v[0], 24, "%d%%", wx.hum);
+  snprintf(v[1], 24, "%d km/h", (int)lround(wx.wind));
+  if (wx.rain >= 0) snprintf(v[2], 24, "%d%%", wx.rain);
+  else snprintf(v[2], 24, "-");
+  snprintf(v[3], 24, "%d / %d", wx.dMax[0], wx.dMin[0]);
+  for (int i = 0; i < 4; i++) {
+    int y = 64 + i * 42;
+    tft.setFont(&fonts::FreeSans12pt7b);
+    tft.setTextDatum(middle_left);
+    tft.setTextColor(C_LABEL);
+    tft.drawString(lab[i], 254, y);
+    tft.setFont(&fonts::FreeSansBold12pt7b);
+    tft.setTextDatum(middle_right);
+    tft.setTextColor(i == 2 && wx.rain >= 50 ? C_CYAN : (uint16_t)TFT_WHITE);
+    tft.drawString(v[i], 466, y);
+  }
+
+  // Three days
+  const char* DAYS[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  time_t nowT = time(nullptr);
+  for (int i = 0; i < 3; i++) {
+    int cx = 80 + i * 160;
+    time_t dt = nowT + i * 86400;
+    tm td;
+    localtime_r(&dt, &td);
+    tft.setFont(&fonts::FreeSansBold9pt7b);
+    tft.setTextDatum(middle_center);
+    tft.setTextColor(i == 0 ? C_CYAN : C_LABEL);
+    tft.drawString(i == 0 ? "Today" : DAYS[td.tm_wday], cx - 30, 256);
+    wxIcon(cx - 30, 288, 13, wx.dCode[i]);
+    char mm[16];
+    snprintf(mm, sizeof(mm), "%d / %d", wx.dMax[i], wx.dMin[i]);
+    tft.setFont(&fonts::FreeSans12pt7b);
+    tft.setTextDatum(middle_left);
+    tft.setTextColor(TFT_WHITE);
+    tft.drawString(mm, cx + 2, 276);
+  }
+}
+
+// ---------------------------------------------------------------- alerts
+enum { AL_CPU = 1, AL_RAM = 2, AL_DISK = 4, AL_BAT = 8, AL_NET = 16 };
+uint8_t alertMask = 0, alertSeen = 0, alertDrawn = 0;
+bool alertJump = false;
+uint32_t cpuHighSince = 0, ramHighSince = 0, netDownSince = 0;
+String alCpu, alRam, alRamu, alRamt, alDisk, alBat;
+
+void alertsClear() {
+  alertMask = alertSeen = 0;
+  cpuHighSince = ramHighSince = netDownSince = 0;
+}
+
+void alertsUpdate(const String& s) {
+  uint32_t now = millis();
+  alCpu = val(s, "cpu"); alRam = val(s, "ram"); alRamu = val(s, "ramu"); alRamt = val(s, "ramt");
+  alDisk = val(s, "disk"); alBat = val(s, "bat");
+  String inetok = val(s, "inetok"), batst = val(s, "batst");
+
+  if (alCpu.length() && alCpu.toInt() >= ALERT_CPU) { if (!cpuHighSince) cpuHighSince = now ? now : 1; }
+  else cpuHighSince = 0;
+  if (alRam.length() && alRam.toInt() >= ALERT_RAM) { if (!ramHighSince) ramHighSince = now ? now : 1; }
+  else ramHighSince = 0;
+  if (inetok == "0") { if (!netDownSince) netDownSince = now ? now : 1; }
+  else netDownSince = 0;
+
+  uint8_t m = 0;
+  if (cpuHighSince && now - cpuHighSince >= ALERT_HOLD_MS) m |= AL_CPU;
+  if (ramHighSince && now - ramHighSince >= ALERT_HOLD_MS) m |= AL_RAM;
+  if (alDisk.length() && alDisk.toInt() >= ALERT_DISK) m |= AL_DISK;
+  if (alBat.length() && alBat.toInt() <= ALERT_BAT && batst == "On battery") m |= AL_BAT;
+  if (netDownSince && now - netDownSince >= NET_DOWN_MS) m |= AL_NET;
+
+  if (m & ~alertSeen) alertJump = true;   // a new alert: show it straight away
+  alertSeen = m;
+  alertMask = m;
+}
+
+void alertRow(int& y, const char* title, const String& detail) {
+  tft.fillRect(12, y, 6, 42, C_RED);
+  tft.setTextDatum(top_left);
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  tft.setTextColor(TFT_WHITE);
+  tft.drawString(title, 28, y);
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextColor(C_LABEL);
+  tft.drawString(detail.c_str(), 28, y + 26);
+  y += 52;
+}
+
+void alertDraw() {
+  alertDrawn = alertMask;
+  tft.fillScreen(TFT_BLACK);
+  tft.fillRect(0, 0, 480, 44, C_RED);
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(TFT_WHITE);
+  tft.drawString("ALERT", 240, 23);
+  int y = 64;
+  if (alertMask & AL_CPU) alertRow(y, "CPU very busy", alCpu + "% for over " + String(ALERT_HOLD_MS / 1000) + " seconds");
+  if (alertMask & AL_RAM) alertRow(y, "Memory almost full", alRam + "% used (" + alRamu + " of " + alRamt + " GB)");
+  if (alertMask & AL_DISK) alertRow(y, "Disk C: almost full", alDisk + "% used");
+  if (alertMask & AL_BAT) alertRow(y, "Battery low", alBat + "%, on battery - plug in the charger");
+  if (alertMask & AL_NET) alertRow(y, "Internet down", "No reply for over " + String(NET_DOWN_MS / 1000) + " seconds");
 }
 
 // ---------------------------------------------------------------- pictures
@@ -623,9 +1082,12 @@ void padsTick() {
 // The screens to cycle through right now, in order.
 int buildCycle(bool laptop, Mode* list) {
   int n = 0;
+  if (alertMask) list[n++] = M_ALERT;
   if (laptop) list[n++] = M_STATUS;
   if (timeValid()) list[n++] = M_NAMAZ;
   else if (!laptop) list[n++] = M_NOTIME;
+  if (timeValid()) list[n++] = M_CLOCK;
+  if (weatherFresh()) list[n++] = M_WEATHER;
   if (PHOTO_COUNT > 0) list[n++] = M_PHOTO;
   return n;
 }
@@ -687,9 +1149,18 @@ void loop() {
     lastData = millis();
     waiting = false;
     setTimeFromLaptop(val(latest, "epoch"));
+    weatherFromLaptop(val(latest, "w"), val(latest, "wat"));
+    alertsUpdate(latest);
   }
   if (!waiting && millis() - lastData > 4000) waiting = true;
   bool laptop = !waiting;
+  if (!laptop && alertMask) alertsClear();   // alerts are about the laptop
+  static uint32_t lastLoc = 0;
+  if (laptop && (!lastLoc || millis() - lastLoc > 60000)) {
+    lastLoc = millis() ? millis() : 1;
+    Serial.printf("L|lat=%.4f|lng=%.4f\n", LAT, LNG);   // so run.bat fetches weather for this city
+  }
+  if (!laptop) lastLoc = 0;
   wifiTick(laptop);
   padsTick();
 
@@ -699,7 +1170,7 @@ void loop() {
   }
 
   // Which screen? Laptop: stats -> namaz -> picture. USB power only: namaz -> picture.
-  Mode cycle[4];
+  Mode cycle[8];
   int n = buildCycle(laptop, cycle);
   int at = -1;
   for (int i = 0; i < n; i++) if (cycle[i] == mode) at = i;
@@ -709,6 +1180,11 @@ void loop() {
   else if (skipNow && mode == M_PHOTO) { drawPhoto(); modeSince = millis(); want = mode; }   // only pictures: next one
   else want = mode;
   skipNow = false;
+  if (alertJump) {
+    alertJump = false;
+    if (alertMask) want = M_ALERT;
+  }
+  if (want == M_ALERT && mode == M_ALERT && alertMask != alertDrawn) mode = M_NONE;   // alerts changed
 
   // A message from pad 1 hold: put the screen back after it has been seen.
   if (toastUntil && millis() > toastUntil) {
@@ -726,12 +1202,21 @@ void loop() {
       namazFrame();
     } else if (mode == M_PHOTO) {
       drawPhoto();
+    } else if (mode == M_CLOCK) {
+      clockFrame();
+    } else if (mode == M_WEATHER) {
+      weatherDraw();
+    } else if (mode == M_ALERT) {
+      alertDraw();
     } else {
       drawNoTime();
     }
   } else if (mode == M_STATUS && fresh) {
     drawData(latest);
+  } else if (mode == M_WEATHER && wx.at != wxDrawn) {
+    weatherDraw();   // new weather arrived while it's on screen
   }
   if (mode == M_NAMAZ) namazTick();
+  if (mode == M_CLOCK) clockTick();
   delay(10);
 }
