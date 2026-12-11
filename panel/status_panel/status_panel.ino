@@ -53,7 +53,7 @@ static const uint32_t SWITCH_MS = 10000;                           // next scree
 enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO };
 
 // Touch pads (TTP223). Each pad is powered from its own pin, so no breadboard is needed.
-//   pad:          1 screen   2 media   3 screen off
+//   pad:          1 screen   2 media   3 volume
 static const int PAD_IO[3]  = {4, 5, 6};      // signal: HIGH while touched
 static const int PAD_PWR[3] = {15, 16, 17};   // set HIGH = 3.3 V for the pad's VCC
 static const uint32_t HOLD_MS = 1000;         // touch longer than this = "hold"
@@ -556,7 +556,8 @@ bool padHeld[3] = {false, false, false};
 uint32_t padSince[3] = {0, 0, 0};
 bool skipNow = false;      // pad 1 tap: go to the next screen now
 bool frozen = false;       // pad 1 hold: stay on this screen
-bool screenOff = false;    // pad 3 tap
+bool screenOff = false;    // (screen off: not on a pad at the moment)
+uint32_t padRepeat = 0;    // pad 3 hold: next "volume down" step
 uint32_t toastUntil = 0;   // a short message is on screen until then
 
 void padsBegin() {
@@ -582,9 +583,7 @@ void padTap(int i) {
   } else if (i == 1) {
     Serial.print("B|media=play_pause\n");   // run.bat's app presses play/pause on the laptop
   } else {
-    screenOff = !screenOff;
-    if (screenOff) tft.fillScreen(TFT_BLACK);
-    else mode = M_NONE;                     // draw the current screen again
+    Serial.print("B|media=vol_up\n");
   }
 }
 
@@ -594,8 +593,10 @@ void padHold(int i) {
     if (!screenOff) toast(frozen ? "Screen held" : "Rotating");
   } else if (i == 1) {
     Serial.print("B|media=next\n");
+  } else {
+    Serial.print("B|media=vol_down\n");   // keeps going down while held (see padsTick)
+    padRepeat = millis() + 300;
   }
-  // pad 3 hold: kept free for "stop azan" later
 }
 
 void padsTick() {
@@ -609,6 +610,9 @@ void padsTick() {
     } else if (on && !padHeld[i] && now - padSince[i] >= HOLD_MS) {
       padHeld[i] = true;
       padHold(i);                           // fires while still touching, so you feel it happen
+    } else if (on && padHeld[i] && i == 2 && now >= padRepeat) {
+      Serial.print("B|media=vol_down\n");  // pad 3 held: one step down every 0.3 s
+      padRepeat = now + 300;
     } else if (!on && padDown[i]) {
       padDown[i] = false;
       if (!padHeld[i] && now - padSince[i] >= 30) padTap(i);   // ignore blips under 30 ms

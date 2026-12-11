@@ -125,10 +125,9 @@ are not touched.
 |---|---|---|---|---|---|
 | 1 Screen | 4 | 15 | GND next to 5Vin | next screen | hold this screen / rotate again |
 | 2 Media | 5 | 16 | GND at USB end, other row | play/pause on the laptop | next track |
-| 3 Screen off | 6 | 17 | the other GND at USB end | screen black / back on | (kept for "stop azan") |
+| 3 Volume | 6 | 17 | the other GND at USB end | volume up | volume down (keeps going while held) |
 
 - A pad that isn't wired yet is simply ignored, so you can add them one at a time.
 - Pad 2 needs run.bat running (v2.7.0 or later): the panel sends the command over USB and the
   app presses the media key, the same as the buttons on the page.
-- "Screen off" makes the screen black. The backlight is wired straight to 3V3, so it still
-  glows faintly; turning it fully off would need the LED wire moved to a spare pin.
+- Pads 2 and 3 need run.bat running (v2.7.0 or later).
