@@ -115,3 +115,20 @@ without the laptop:
 About 1.8 MB is free for pictures. A picture is usually 10–60 KB, so dozens fit; the script
 warns if they don't. `panel/photos/` and `photos.h` are ignored by git, so your pictures never
 go to GitHub. Without `photos.h` the panel just skips pictures.
+
+## Step 5: touch pads (TTP223)
+
+Each pad is powered from its own ESP32 pin, so no breadboard is needed and the screen wires
+are not touched.
+
+| Pad | IO | VCC | GND | Tap | Hold (1 s) |
+|---|---|---|---|---|---|
+| 1 Screen | 4 | 15 | GND next to 5Vin | next screen | hold this screen / rotate again |
+| 2 Media | 5 | 16 | GND at USB end, other row | play/pause on the laptop | next track |
+| 3 Screen off | 6 | 17 | the other GND at USB end | screen black / back on | (kept for "stop azan") |
+
+- A pad that isn't wired yet is simply ignored, so you can add them one at a time.
+- Pad 2 needs run.bat running (v2.7.0 or later): the panel sends the command over USB and the
+  app presses the media key, the same as the buttons on the page.
+- "Screen off" makes the screen black. The backlight is wired straight to 3V3, so it still
+  glows faintly; turning it fully off would need the LED wire moved to a spare pin.

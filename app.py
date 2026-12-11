@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.6.0"
+VERSION = "2.7.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
@@ -705,6 +705,20 @@ class PanelLink:
                 return p.device
         return None
 
+    @staticmethod
+    def _read_buttons(ser, buf):
+        """The panel sends 'B|media=<action>' when a touch pad is pressed. Only the fixed media
+        actions are accepted (same list as the page's buttons); anything else is ignored."""
+        n = ser.in_waiting
+        if n:
+            buf += ser.read(n)
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            line = line.strip().decode("ascii", "ignore")
+            if line.startswith("B|media=") and MEDIA:
+                MEDIA.command(line[len("B|media="):])
+        return buf[-200:]                          # never let a half line grow without limit
+
     def run(self):
         try:
             import serial
@@ -712,9 +726,12 @@ class PanelLink:
             self.state = "needs pyserial (restart run.bat)"
             return
         ser = None
+        buf = b""
+        next_send = 0.0
         while True:
             try:
                 if ser is None:
+                    buf = b""
                     dev = self._find()
                     if not dev:
                         self.state = "no panel"
@@ -726,10 +743,13 @@ class PanelLink:
                     ser.open()
                     self.state = f"connected ({dev})"
                     print(f"USB panel connected on {dev}")
-                d = self.sampler.get()                 # counts as a viewer: keeps full readings on
-                if d.get("ok"):
-                    ser.write(panel_line(d).encode("ascii", "replace"))
-                time.sleep(PANEL_EVERY)
+                if time.monotonic() >= next_send:
+                    d = self.sampler.get()             # counts as a viewer: keeps full readings on
+                    if d.get("ok"):
+                        ser.write(panel_line(d).encode("ascii", "replace"))
+                    next_send = time.monotonic() + PANEL_EVERY
+                buf = self._read_buttons(ser, buf)     # touch pads on the panel
+                time.sleep(0.05)
             except Exception:
                 # unplugged, or the port is in use (Arduino IDE upload / Serial Monitor): try again later
                 if self.state.startswith("connected"):

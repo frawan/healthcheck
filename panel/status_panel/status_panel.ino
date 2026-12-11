@@ -52,6 +52,12 @@ static const uint32_t SWITCH_MS = 10000;                           // next scree
 // and buildCycle(..., Mode*) needs Mode to exist by then.
 enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO };
 
+// Touch pads (TTP223). Each pad is powered from its own pin, so no breadboard is needed.
+//   pad:          1 screen   2 media   3 screen off
+static const int PAD_IO[3]  = {4, 5, 6};      // signal: HIGH while touched
+static const int PAD_PWR[3] = {15, 16, 17};   // set HIGH = 3.3 V for the pad's VCC
+static const uint32_t HOLD_MS = 1000;         // touch longer than this = "hold"
+
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
 
 class LGFX : public lgfx::LGFX_Device {
@@ -544,6 +550,72 @@ void drawPhoto() {
 Mode mode = M_NONE;
 uint32_t modeSince = 0;
 
+// ---------------------------------------------------------------- touch pads
+bool padDown[3] = {false, false, false};
+bool padHeld[3] = {false, false, false};
+uint32_t padSince[3] = {0, 0, 0};
+bool skipNow = false;      // pad 1 tap: go to the next screen now
+bool frozen = false;       // pad 1 hold: stay on this screen
+bool screenOff = false;    // pad 3 tap
+uint32_t toastUntil = 0;   // a short message is on screen until then
+
+void padsBegin() {
+  for (int i = 0; i < 3; i++) {
+    pinMode(PAD_PWR[i], OUTPUT);
+    digitalWrite(PAD_PWR[i], HIGH);
+    pinMode(PAD_IO[i], INPUT_PULLDOWN);   // a pad that isn't wired yet just reads "not touched"
+  }
+}
+
+void toast(const char* msg) {
+  tft.fillRoundRect(140, 270, 200, 40, 8, C_HILITE);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(TFT_WHITE);
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  tft.drawString(msg, 240, 290);
+  toastUntil = millis() + 1500;
+}
+
+void padTap(int i) {
+  if (i == 0) {
+    skipNow = true;
+  } else if (i == 1) {
+    Serial.print("B|media=play_pause\n");   // run.bat's app presses play/pause on the laptop
+  } else {
+    screenOff = !screenOff;
+    if (screenOff) tft.fillScreen(TFT_BLACK);
+    else mode = M_NONE;                     // draw the current screen again
+  }
+}
+
+void padHold(int i) {
+  if (i == 0) {
+    frozen = !frozen;
+    if (!screenOff) toast(frozen ? "Screen held" : "Rotating");
+  } else if (i == 1) {
+    Serial.print("B|media=next\n");
+  }
+  // pad 3 hold: kept free for "stop azan" later
+}
+
+void padsTick() {
+  uint32_t now = millis();
+  for (int i = 0; i < 3; i++) {
+    bool on = digitalRead(PAD_IO[i]) == HIGH;
+    if (on && !padDown[i]) {
+      padDown[i] = true;
+      padHeld[i] = false;
+      padSince[i] = now;
+    } else if (on && !padHeld[i] && now - padSince[i] >= HOLD_MS) {
+      padHeld[i] = true;
+      padHold(i);                           // fires while still touching, so you feel it happen
+    } else if (!on && padDown[i]) {
+      padDown[i] = false;
+      if (!padHeld[i] && now - padSince[i] >= 30) padTap(i);   // ignore blips under 30 ms
+    }
+  }
+}
+
 // The screens to cycle through right now, in order.
 int buildCycle(bool laptop, Mode* list) {
   int n = 0;
@@ -587,6 +659,7 @@ void setup() {
   bool ok = gauge.createSprite(156, 156) && lineS.createSprite(480, 36) &&
             rowS.createSprite(156, 24) && statS.createSprite(330, 20);
   Serial.printf("panel: sprites %s\n", ok ? "ok" : "FAILED (not enough memory)");
+  padsBegin();
   wifiStart();   // only if Wi-Fi is set up in secrets.h
 }
 
@@ -614,6 +687,12 @@ void loop() {
   if (!waiting && millis() - lastData > 4000) waiting = true;
   bool laptop = !waiting;
   wifiTick(laptop);
+  padsTick();
+
+  if (screenOff) {                // pad 3: screen stays black until tapped again
+    delay(10);
+    return;
+  }
 
   // Which screen? Laptop: stats -> namaz -> picture. USB power only: namaz -> picture.
   Mode cycle[4];
@@ -622,8 +701,16 @@ void loop() {
   for (int i = 0; i < n; i++) if (cycle[i] == mode) at = i;
   Mode want;
   if (at < 0) want = cycle[0];                                   // first start, or laptop came/went
-  else if (n > 1 && millis() - modeSince >= SWITCH_MS) want = cycle[(at + 1) % n];
+  else if (n > 1 && (skipNow || (!frozen && millis() - modeSince >= SWITCH_MS))) want = cycle[(at + 1) % n];
+  else if (skipNow && mode == M_PHOTO) { drawPhoto(); modeSince = millis(); want = mode; }   // only pictures: next one
   else want = mode;
+  skipNow = false;
+
+  // A message from pad 1 hold: put the screen back after it has been seen.
+  if (toastUntil && millis() > toastUntil) {
+    toastUntil = 0;
+    if (want == mode) mode = M_NONE;   // forces a full redraw below
+  }
 
   if (want != mode) {
     mode = want;
