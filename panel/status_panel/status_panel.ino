@@ -59,7 +59,13 @@ class LGFX : public lgfx::LGFX_Device {
 };
 
 LGFX tft;
-LGFX_Sprite gauge(&tft);
+LGFX_Sprite gauge(&tft);   // 156x156: one gauge
+LGFX_Sprite lineS(&tft);   // 480x36: header, song title, artist
+LGFX_Sprite rowS(&tft);    // 156x24: one row in the right column
+LGFX_Sprite statS(&tft);   // 330x20: playing state + app
+
+// Last drawn values: an area is only redrawn when its text changes (less SPI traffic, no flicker)
+String lastHead, lastCpu, lastRam, lastRow[5], lastStat, lastTitle, lastArtist;
 
 uint16_t C_DIM, C_TRACK, C_LINE, C_CYAN, C_GREEN, C_AMBER, C_RED;
 
@@ -94,12 +100,17 @@ void arc(LGFX_Sprite& s, int cx, int cy, int r0, int r1, float a0, float a1, uin
   }
 }
 
-// Cut text to fit a width, adding "..." when shortened
-String fit(const String& t, int maxW) {
-  if (tft.textWidth(t.c_str()) <= maxW) return t;
-  String s = t;
-  while (s.length() > 1 && tft.textWidth((s + "...").c_str()) > maxW) s.remove(s.length() - 1);
-  return s + "...";
+// Cut text to fit a width (measured with the sprite's current font), adding "..." when shortened
+String fit(LGFX_Sprite& sp, const String& t, int maxW) {
+  if (sp.textWidth(t.c_str()) <= maxW) return t;
+  String r = t;
+  while (r.length() > 1 && sp.textWidth((r + "...").c_str()) > maxW) r.remove(r.length() - 1);
+  return r + "...";
+}
+
+void forgetDrawn() {
+  lastHead = lastCpu = lastRam = lastStat = lastTitle = lastArtist = "";
+  for (int i = 0; i < 5; i++) lastRow[i] = "";
 }
 
 // ---------------------------------------------------------------- screens
@@ -118,6 +129,7 @@ void drawWaiting() {
 }
 
 void drawFrame() {
+  forgetDrawn();
   tft.fillScreen(TFT_BLACK);
   tft.drawFastHLine(0, 38, 480, C_LINE);
   tft.drawFastHLine(0, 206, 480, C_LINE);
@@ -149,76 +161,99 @@ void drawGauge(int x, int y, const char* label, const String& v, const String& s
   gauge.pushSprite(x, y);
 }
 
-// One label + value row in the right column
-void row(int y, const char* label, const String& value, uint16_t col) {
-  tft.fillRect(322, y, 158, 24, TFT_BLACK);
-  tft.setTextDatum(top_left);
-  tft.setFont(&fonts::FreeSans9pt7b);
-  tft.setTextColor(C_DIM);
-  tft.drawString(label, 330, y + 3);
-  tft.setTextDatum(top_right);
-  tft.setFont(&fonts::FreeSansBold9pt7b);
-  tft.setTextColor(col);
+// One label + value row in the right column, drawn off-screen then pushed in one go
+void row(int i, int y, const char* label, const String& value, uint16_t col) {
   String shown = value.length() ? value : String("n/a");
-  tft.drawString(shown.c_str(), 472, y + 3);
+  String key = shown + "#" + String(col);
+  if (key == lastRow[i]) return;
+  lastRow[i] = key;
+  rowS.fillSprite(TFT_BLACK);
+  rowS.setFont(&fonts::FreeSans9pt7b);
+  rowS.setTextDatum(middle_left);
+  rowS.setTextColor(C_DIM);
+  rowS.drawString(label, 8, 12);
+  rowS.setFont(&fonts::FreeSansBold9pt7b);
+  rowS.setTextDatum(middle_right);
+  rowS.setTextColor(col);
+  rowS.drawString(shown.c_str(), 150, 12);
+  rowS.pushSprite(322, y);
 }
 
 void drawData(const String& s) {
-  // Header
-  tft.fillRect(0, 0, 480, 37, TFT_BLACK);
-  tft.setTextDatum(middle_left);
-  tft.setTextColor(C_CYAN);
-  tft.setFont(&fonts::FreeSansBold12pt7b);
-  tft.drawString(val(s, "host").c_str(), 12, 19);
-  tft.setTextDatum(middle_right);
-  tft.setTextColor(TFT_WHITE);
-  tft.drawString(val(s, "time").c_str(), 468, 19);
+  // Header (changes once a minute)
+  String head = val(s, "host") + "|" + val(s, "time");
+  if (head != lastHead) {
+    lastHead = head;
+    lineS.fillSprite(TFT_BLACK);
+    lineS.setFont(&fonts::FreeSansBold12pt7b);
+    lineS.setTextDatum(middle_left);
+    lineS.setTextColor(C_CYAN);
+    lineS.drawString(val(s, "host").c_str(), 12, 19);
+    lineS.setTextDatum(middle_right);
+    lineS.setTextColor(TFT_WHITE);
+    lineS.drawString(val(s, "time").c_str(), 468, 19);
+    lineS.pushSprite(0, 0);
+  }
 
-  // Gauges
-  String ramu = val(s, "ramu"), ramt = val(s, "ramt");
-  drawGauge(2, 44, "CPU", val(s, "cpu"), "");
-  drawGauge(160, 44, "RAM", val(s, "ram"), ramu.length() ? String(ramu + " / " + ramt + " GB") : String(""));
+  // Gauges (only when the number changes)
+  String cpu = val(s, "cpu");
+  if (cpu != lastCpu) { lastCpu = cpu; drawGauge(2, 44, "CPU", cpu, ""); }
+  String ram = val(s, "ram"), ramu = val(s, "ramu"), ramt = val(s, "ramt");
+  String ramKey = ram + "|" + ramu;
+  if (ramKey != lastRam) {
+    lastRam = ramKey;
+    drawGauge(160, 44, "RAM", ram, ramu.length() ? String(ramu + " / " + ramt + " GB") : String(""));
+  }
 
   // Right column
   String dn = val(s, "dn"), up = val(s, "up"), inet = val(s, "inet");
-  row(68, "Down", dn.length() ? String(dn + " Mbps") : String(""), TFT_WHITE);
-  row(92, "Up", up.length() ? String(up + " Mbps") : String(""), TFT_WHITE);
-  row(116, "Internet", inet.length() ? String(inet + " ms") : String("no reply"), inet.length() ? C_GREEN : C_AMBER);
+  row(0, 68, "Down", dn.length() ? String(dn + " Mbps") : String(""), TFT_WHITE);
+  row(1, 92, "Up", up.length() ? String(up + " Mbps") : String(""), TFT_WHITE);
+  row(2, 116, "Internet", inet.length() ? String(inet + " ms") : String("no reply"), inet.length() ? C_GREEN : C_AMBER);
   String disk = val(s, "disk");
-  row(140, "Disk C:", disk.length() ? String(disk + "%") : String(""), disk.length() ? levelColour(disk.toInt()) : TFT_WHITE);
+  row(3, 140, "Disk C:", disk.length() ? String(disk + "%") : String(""), disk.length() ? levelColour(disk.toInt()) : (uint16_t)TFT_WHITE);
   String bat = val(s, "bat"), batst = val(s, "batst");
   if (bat.length()) {
-    uint16_t bc = bat.toInt() <= 20 ? C_RED : TFT_WHITE;
-    row(164, "Battery", String(bat + "% " + (batst == "Charging" ? "+" : "")), bc);
+    row(4, 164, "Battery", String(bat + "% " + (batst == "Charging" ? "+" : "")), bat.toInt() <= 20 ? C_RED : (uint16_t)TFT_WHITE);
   } else {
     String gpu = val(s, "gpu");
-    row(164, "GPU", gpu.length() ? String(gpu + "%") : String(""), TFT_WHITE);
+    row(4, 164, "GPU", gpu.length() ? String(gpu + "%") : String(""), TFT_WHITE);
   }
 
-  // Now playing
-  tft.fillRect(0, 232, 480, 88, TFT_BLACK);
+  // Now playing: state line, title, artist (each only when changed)
   String app = val(s, "mapp"), st = val(s, "ms"), title = val(s, "mt"), artist = val(s, "ma");
-  tft.fillRect(130, 210, 350, 20, TFT_BLACK);
-  tft.setFont(&fonts::FreeSans9pt7b);
-  tft.setTextDatum(top_right);
-  if (st.length()) {
-    bool playing = (st == "playing");
-    tft.setTextColor(playing ? C_GREEN : C_AMBER);
-    st.toUpperCase();
-    String head = app.length() ? String(st + "  -  " + app) : st;
-    tft.drawString(head.c_str(), 468, 214);
+  String stat = st + "|" + app;
+  if (stat != lastStat) {
+    lastStat = stat;
+    statS.fillSprite(TFT_BLACK);
+    if (st.length()) {
+      statS.setFont(&fonts::FreeSans9pt7b);
+      statS.setTextDatum(middle_right);
+      statS.setTextColor(st == "playing" ? C_GREEN : C_AMBER);
+      String up2 = st; up2.toUpperCase();
+      String headTxt = app.length() ? String(up2 + "  -  " + app) : up2;
+      statS.drawString(headTxt.c_str(), 322, 10);
+    }
+    statS.pushSprite(146, 210);
   }
-  tft.setTextDatum(top_left);
-  tft.setFont(&fonts::FreeSansBold12pt7b);
-  if (title.length()) {
-    tft.setTextColor(TFT_WHITE);
-    tft.drawString(fit(title, 456).c_str(), 12, 244);
-    tft.setFont(&fonts::FreeSans9pt7b);
-    tft.setTextColor(C_DIM);
-    tft.drawString(fit(artist, 456).c_str(), 12, 280);
-  } else {
-    tft.setTextColor(C_DIM);
-    tft.drawString("Nothing playing", 12, 244);
+  if (title != lastTitle) {
+    lastTitle = title;
+    lineS.fillSprite(TFT_BLACK);
+    lineS.setFont(&fonts::FreeSansBold12pt7b);
+    lineS.setTextDatum(middle_left);
+    lineS.setTextColor(title.length() ? (uint16_t)TFT_WHITE : C_DIM);
+    String t = title.length() ? fit(lineS, title, 456) : String("Nothing playing");
+    lineS.drawString(t.c_str(), 12, 18);
+    lineS.pushSprite(0, 238);
+  }
+  if (artist != lastArtist) {
+    lastArtist = artist;
+    lineS.fillSprite(TFT_BLACK);
+    lineS.setFont(&fonts::FreeSans9pt7b);
+    lineS.setTextDatum(middle_left);
+    lineS.setTextColor(C_DIM);
+    lineS.drawString(fit(lineS, artist, 456).c_str(), 12, 18);
+    lineS.pushSprite(0, 276);
   }
 }
 
@@ -240,8 +275,12 @@ void setup() {
   C_RED = tft.color565(248, 113, 113);
 
   gauge.setColorDepth(16);
-  bool ok = gauge.createSprite(156, 156);
-  Serial.printf("panel: gauge sprite %s\n", ok ? "ok" : "FAILED");
+  lineS.setColorDepth(16);
+  rowS.setColorDepth(16);
+  statS.setColorDepth(16);
+  bool ok = gauge.createSprite(156, 156) && lineS.createSprite(480, 36) &&
+            rowS.createSprite(156, 24) && statS.createSprite(330, 20);
+  Serial.printf("panel: sprites %s\n", ok ? "ok" : "FAILED (not enough memory)");
   drawWaiting();
   Serial.println("panel: waiting screen drawn");
 }
