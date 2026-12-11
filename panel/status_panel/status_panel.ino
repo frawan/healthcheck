@@ -25,7 +25,7 @@ class LGFX : public lgfx::LGFX_Device {
       auto cfg = _bus.config();
       cfg.spi_host = SPI2_HOST;
       cfg.spi_mode = 0;
-      cfg.freq_write = 10000000;   // 10 MHz: forgiving of loose jumper wires
+      cfg.freq_write = 27000000;   // if the screen goes white, check wires; 10000000 is more forgiving
       cfg.freq_read = 16000000;
       cfg.spi_3wire = false;
       cfg.use_lock = true;
@@ -67,7 +67,7 @@ LGFX_Sprite statS(&tft);   // 330x20: playing state + app
 // Last drawn values: an area is only redrawn when its text changes (less SPI traffic, no flicker)
 String lastHead, lastCpu, lastRam, lastRow[5], lastStat, lastTitle, lastArtist;
 
-uint16_t C_DIM, C_TRACK, C_LINE, C_CYAN, C_GREEN, C_AMBER, C_RED;
+uint16_t C_DIM, C_LABEL, C_SOFT, C_TRACK, C_LINE, C_CYAN, C_GREEN, C_AMBER, C_RED;
 
 String rxLine, latest;
 bool haveNew = false, waiting = true;
@@ -135,8 +135,8 @@ void drawFrame() {
   tft.drawFastHLine(0, 206, 480, C_LINE);
   tft.drawFastVLine(318, 44, 156, C_LINE);
   tft.setTextDatum(top_left);
-  tft.setTextColor(C_DIM);
-  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextColor(C_CYAN);
+  tft.setFont(&fonts::FreeSansBold9pt7b);
   tft.drawString("NETWORK", 330, 46);
   tft.drawString("NOW PLAYING", 12, 214);
 }
@@ -154,9 +154,11 @@ void drawGauge(int x, int y, const char* label, const String& v, const String& s
   gauge.setFont(&fonts::FreeSansBold18pt7b);
   String big = v.length() ? String(v + "%") : String("--");
   gauge.drawString(big.c_str(), cx, cy - 4);
-  gauge.setFont(&fonts::FreeSans9pt7b);
-  gauge.setTextColor(C_DIM);
+  gauge.setFont(&fonts::FreeSansBold9pt7b);
+  gauge.setTextColor(C_CYAN);
   gauge.drawString(label, cx, cy + 26);
+  gauge.setFont(&fonts::FreeSans9pt7b);
+  gauge.setTextColor(C_LABEL);
   gauge.drawString(sub.c_str(), cx, 146);
   gauge.pushSprite(x, y);
 }
@@ -170,7 +172,7 @@ void row(int i, int y, const char* label, const String& value, uint16_t col) {
   rowS.fillSprite(TFT_BLACK);
   rowS.setFont(&fonts::FreeSans9pt7b);
   rowS.setTextDatum(middle_left);
-  rowS.setTextColor(C_DIM);
+  rowS.setTextColor(C_LABEL);
   rowS.drawString(label, 8, 12);
   rowS.setFont(&fonts::FreeSansBold9pt7b);
   rowS.setTextDatum(middle_right);
@@ -249,9 +251,9 @@ void drawData(const String& s) {
   if (artist != lastArtist) {
     lastArtist = artist;
     lineS.fillSprite(TFT_BLACK);
-    lineS.setFont(&fonts::FreeSans9pt7b);
+    lineS.setFont(&fonts::FreeSans12pt7b);
     lineS.setTextDatum(middle_left);
-    lineS.setTextColor(C_DIM);
+    lineS.setTextColor(C_SOFT);
     lineS.drawString(fit(lineS, artist, 456).c_str(), 12, 18);
     lineS.pushSprite(0, 276);
   }
@@ -266,8 +268,10 @@ void setup() {
   tft.setRotation(1);   // landscape 480 x 320
   Serial.println("panel: screen started");
 
-  C_DIM = tft.color565(140, 150, 170);
-  C_TRACK = tft.color565(35, 42, 60);
+  C_DIM = tft.color565(185, 195, 210);    // secondary text (brighter: this screen shows greys faint)
+  C_LABEL = tft.color565(215, 220, 228);  // row labels: Down, Up, Internet...
+  C_SOFT = tft.color565(170, 200, 235);   // artist name
+  C_TRACK = tft.color565(45, 55, 80);
   C_LINE = tft.color565(40, 48, 70);
   C_CYAN = tft.color565(34, 211, 238);
   C_GREEN = tft.color565(52, 211, 153);
