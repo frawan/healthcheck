@@ -1,3 +1,5 @@
 psutil>=5.9
+# USB panel (ESP32-S3) link
+pyserial>=3.5
 # "Now playing" title in the Media panel (Windows only; the buttons work without it)
 winrt-Windows.Media.Control>=3.0; sys_platform == "win32"

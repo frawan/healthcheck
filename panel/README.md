@@ -60,3 +60,58 @@ Expected: colour bars RED, GREEN, BLUE, WHITE at the top, "Hello!", and a counte
 | Red and blue swapped | Set `cfg.rgb_order = true` |
 | Colours look like a negative | Set `cfg.invert = true` |
 | Picture upside down | Change `tft.setRotation(1)` to `3` |
+
+## Step 2: live data from the laptop
+
+1. Open `panel/status_panel/status_panel.ino` and **Upload** (same Tools settings as step 1).
+   The panel shows "Waiting for the laptop...".
+2. **Close the Serial Monitor** in Arduino IDE (only one program can use the COM port).
+3. Start `run.bat`. It installs `pyserial` once, then finds the panel by its USB ID and sends
+   one line per second. Within a few seconds the panel shows CPU, RAM, network, internet,
+   disk C:, battery (or GPU on desktops) and what is playing.
+
+Notes:
+- To upload new panel code, **close run.bat first**: while it runs, it holds the COM port.
+- Titles in non-Latin scripts (Urdu, Arabic...) can't be shown with the panel's fonts; the panel
+  says "(title not in Latin letters)".
+- CPU temperature is not shown (needs admin rights on Windows).
+
+## Step 3: namaz times
+
+The panel also shows today's prayer times (start times, Karachi method, Hanafi Asr), sunrise,
+sunset and a countdown to the next prayer.
+
+- run.bat running: system stats and namaz times alternate every 10 seconds.
+- run.bat closed: namaz times only.
+- City: set `CITY`, `LAT`, `LNG` at the top of `status_panel.ino` (default Lahore).
+
+The board has no clock battery, so it needs the time from somewhere:
+- **Laptop:** run.bat sends the time every second.
+- **Wi-Fi (optional):** copy `secrets.example.h` to `secrets.h`, put in your network
+  (a phone hotspot works; it must be **2.4 GHz**) and upload again. Wi-Fi is used only to fetch
+  the time and is then switched off; it checks again every 12 hours. `secrets.h` is ignored by git.
+- Neither: the panel shows "Waiting for the time" instead of guessing.
+
+After a power cut it needs the laptop or Wi-Fi again. A DS3231 clock module would remove that need.
+
+## Step 4: pictures
+
+The panel can show your own pictures between the other screens, also on plain USB power
+without the laptop:
+
+- With run.bat: stats → namaz → picture, every 10 seconds.
+- USB power only: namaz → picture → namaz → next picture.
+
+1. Put JPG or PNG files in `panel/photos/`. They are shown in name order, so name them
+   `1-....jpg`, `2-....jpg` and so on.
+2. A picture is cropped to fill the screen. To show the whole picture instead (slides, text,
+   wide panoramas), end its name with `-fit`, for example `2-garden-fit.png`.
+3. Once: `py -m pip install pillow`
+4. From the healthcheck folder: `py panel\tools\make_photos.py`. It writes
+   `panel/status_panel/photos.h` and prints each picture's size.
+5. Arduino IDE: **Tools → Partition Scheme → Huge APP (3MB No OTA/1MB SPIFFS)** (once), then
+   close and reopen the sketch and Upload.
+
+About 1.8 MB is free for pictures. A picture is usually 10–60 KB, so dozens fit; the script
+warns if they don't. `panel/photos/` and `photos.h` are ignored by git, so your pictures never
+go to GitHub. Without `photos.h` the panel just skips pictures.

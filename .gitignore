@@ -6,3 +6,6 @@ build/
 dist/
 *.spec
 *.log
+panel/status_panel/secrets.h
+panel/status_panel/photos.h
+panel/photos/
