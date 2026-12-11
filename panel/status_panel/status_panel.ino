@@ -48,6 +48,10 @@ static const double LAT = 31.5204, LNG = 74.3587, TZ_HOURS = 5;   // Lahore, Pak
 static const char* TZ_POSIX = "PKT-5";
 static const uint32_t SWITCH_MS = 10000;                           // next screen every 10 s
 
+// Declared up here: Arduino adds function prototypes near the top of the sketch,
+// and buildCycle(..., Mode*) needs Mode to exist by then.
+enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO };
+
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
 
 class LGFX : public lgfx::LGFX_Device {
@@ -537,7 +541,6 @@ void drawPhoto() {
 }
 
 // ---------------------------------------------------------------- setup / loop
-enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO };
 Mode mode = M_NONE;
 uint32_t modeSince = 0;
 
