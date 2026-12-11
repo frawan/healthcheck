@@ -33,11 +33,20 @@
 #define WIFI_PASS ""
 #endif
 
+// Optional pictures. Put them in panel/photos/ and run panel/tools/make_photos.py,
+// which writes photos.h (ignored by git). Without photos.h the panel simply skips pictures.
+#if __has_include("photos.h")
+#include "photos.h"
+#endif
+#ifndef PHOTO_COUNT
+#define PHOTO_COUNT 0
+#endif
+
 // ---------------------------------------------------------------- settings
 static const char* CITY = "LAHORE";
 static const double LAT = 31.5204, LNG = 74.3587, TZ_HOURS = 5;   // Lahore, Pakistan Standard Time
 static const char* TZ_POSIX = "PKT-5";
-static const uint32_t SWITCH_MS = 10000;                           // stats <-> namaz every 10 s
+static const uint32_t SWITCH_MS = 10000;                           // next screen every 10 s
 
 static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
 
@@ -513,10 +522,34 @@ void drawNoTime() {
   tft.drawString("Without a clock battery the board can't know today's date by itself.", 240, 245);
 }
 
+// ---------------------------------------------------------------- pictures
+int photoIndex = -1;
+
+void drawPhoto() {
+#if PHOTO_COUNT > 0
+  photoIndex = (photoIndex + 1) % PHOTO_COUNT;   // next picture each time
+  // Straight to the screen: a full-screen sprite (300 KB) doesn't fit without PSRAM.
+  if (!tft.drawJpg(PHOTOS[photoIndex].data, PHOTOS[photoIndex].len, 0, 0)) {
+    tft.fillScreen(TFT_BLACK);
+    Serial.printf("panel: picture %d could not be read\n", photoIndex + 1);
+  }
+#endif
+}
+
 // ---------------------------------------------------------------- setup / loop
-enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME };
+enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO };
 Mode mode = M_NONE;
 uint32_t modeSince = 0;
+
+// The screens to cycle through right now, in order.
+int buildCycle(bool laptop, Mode* list) {
+  int n = 0;
+  if (laptop) list[n++] = M_STATUS;
+  if (timeValid()) list[n++] = M_NAMAZ;
+  else if (!laptop) list[n++] = M_NOTIME;
+  if (PHOTO_COUNT > 0) list[n++] = M_PHOTO;
+  return n;
+}
 
 void setup() {
   Serial.begin(115200);
@@ -579,16 +612,15 @@ void loop() {
   bool laptop = !waiting;
   wifiTick(laptop);
 
-  // Which screen?
+  // Which screen? Laptop: stats -> namaz -> picture. USB power only: namaz -> picture.
+  Mode cycle[4];
+  int n = buildCycle(laptop, cycle);
+  int at = -1;
+  for (int i = 0; i < n; i++) if (cycle[i] == mode) at = i;
   Mode want;
-  if (laptop) {
-    if (!timeValid()) want = M_STATUS;
-    else if (mode != M_STATUS && mode != M_NAMAZ) want = M_STATUS;
-    else if (millis() - modeSince >= SWITCH_MS) want = (mode == M_STATUS) ? M_NAMAZ : M_STATUS;
-    else want = mode;
-  } else {
-    want = timeValid() ? M_NAMAZ : M_NOTIME;
-  }
+  if (at < 0) want = cycle[0];                                   // first start, or laptop came/went
+  else if (n > 1 && millis() - modeSince >= SWITCH_MS) want = cycle[(at + 1) % n];
+  else want = mode;
 
   if (want != mode) {
     mode = want;
@@ -598,6 +630,8 @@ void loop() {
       if (latest.length()) drawData(latest);
     } else if (mode == M_NAMAZ) {
       namazFrame();
+    } else if (mode == M_PHOTO) {
+      drawPhoto();
     } else {
       drawNoTime();
     }
