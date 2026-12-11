@@ -1175,6 +1175,10 @@ int buildCycle(bool laptop, Mode* list) {
 }
 
 void setup() {
+  // The laptop's line is now over 300 bytes (weather added). The default USB receive buffer is
+  // 256 bytes, so while the screen was busy drawing the end of each line was lost and the panel
+  // never saw the laptop. A bigger buffer fixes that.
+  Serial.setRxBufferSize(4096);
   Serial.begin(115200);
   delay(300);
   Serial.println("panel: starting");
