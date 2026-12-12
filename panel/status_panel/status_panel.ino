@@ -1004,9 +1004,9 @@ void alertDraw() {
 //           > touch pad (blue blink) > music playing (cyan breathe) > off
 uint32_t ledBlinkUntil = 0;
 
-// Colour modes for the girls: hold pad 1 and pad 3 together to switch. Remembered after power off.
-enum { KM_OFF, KM_MANIHA, KM_ABIHA, KM_RAINBOW, KM_CANDY, KM_SPARKLE, KM_COUNT };
-const char* KM_NAME[KM_COUNT] = {"Normal lights", "Maniha mode", "Abiha mode", "Rainbow", "Candy", "Sparkle"};
+// Colour modes for the kids: hold pad 1 and pad 3 together to switch. Remembered after power off.
+enum { KM_OFF, KM_MANIHA, KM_ABIHA, KM_UMAR, KM_RAINBOW, KM_CANDY, KM_SPARKLE, KM_COUNT };
+const char* KM_NAME[KM_COUNT] = {"Normal lights", "Maniha mode", "Abiha mode", "Umar mode", "Rainbow", "Candy", "Sparkle"};
 int kidMode = KM_OFF;
 Preferences prefs;
 uint8_t ledR = 1, ledG = 1, ledB = 1;   // last written, so we only write on a change
@@ -1087,6 +1087,7 @@ void ledTick(bool laptop) {
     float k = 0.25f + 0.75f * breathe(3000);
     if (kidMode == KM_MANIHA) { r = LED_MAX * k; g = LED_MAX * k * 0.12f; b = LED_MAX * k * 0.55f; }   // pink
     else if (kidMode == KM_ABIHA) { r = LED_MAX * k * 0.55f; g = 0; b = LED_MAX * k; }               // purple
+    else if (kidMode == KM_UMAR) { r = 0; g = LED_MAX * k * 0.25f; b = LED_MAX * k; }                 // blue
     else if (kidMode == KM_RAINBOW) hsv(millis() / 25, LED_MAX, r, g, b);                           // all colours
     else if (kidMode == KM_CANDY) hsv(275 + 55 * sin(millis() / 1300.0f), LED_MAX, r, g, b);        // pink-purple-blue
     else {                                                                                          // sparkle
@@ -1190,6 +1191,7 @@ void kidModeNext() {
   prefs.putUChar("kid", kidMode);
   uint16_t bg = kidMode == KM_MANIHA ? tft.color565(214, 51, 132)
               : kidMode == KM_ABIHA  ? tft.color565(120, 60, 200)
+              : kidMode == KM_UMAR   ? tft.color565(30, 90, 210)
               : kidMode == KM_OFF    ? C_HILITE
                                      : tft.color565(40, 90, 160);
   if (!screenOff) toastIn(KM_NAME[kidMode], bg);
