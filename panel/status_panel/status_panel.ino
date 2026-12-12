@@ -25,6 +25,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include <HTTPClient.h>
+#include <Preferences.h>
 #include "prayer.h"
 #include "hijri.h"
 
@@ -1002,12 +1003,30 @@ void alertDraw() {
 // Priority: alert (red strobe) > namaz time (white glow) > before namaz (green breathe)
 //           > touch pad (blue blink) > music playing (cyan breathe) > off
 uint32_t ledBlinkUntil = 0;
+
+// Colour modes for the girls: hold pad 1 and pad 3 together to switch. Remembered after power off.
+enum { KM_OFF, KM_MANIHA, KM_ABIHA, KM_RAINBOW, KM_CANDY, KM_SPARKLE, KM_COUNT };
+const char* KM_NAME[KM_COUNT] = {"Normal lights", "Maniha mode", "Abiha mode", "Rainbow", "Candy", "Sparkle"};
+int kidMode = KM_OFF;
+Preferences prefs;
 uint8_t ledR = 1, ledG = 1, ledB = 1;   // last written, so we only write on a change
 
 void ledSet(int r, int g, int b) {
   if (r == ledR && g == ledG && b == ledB) return;
   ledR = r; ledG = g; ledB = b;
   rgbLedWrite(LED_PIN, r, g, b);
+}
+
+// Hue 0-359 to colour at brightness v (0-255)
+void hsv(int h, int v, int& r, int& g, int& b) {
+  h = ((h % 360) + 360) % 360;
+  int x = v * (60 - abs(h % 120 - 60)) / 60;
+  if (h < 60) { r = v; g = x; b = 0; }
+  else if (h < 120) { r = x; g = v; b = 0; }
+  else if (h < 180) { r = 0; g = v; b = x; }
+  else if (h < 240) { r = 0; g = x; b = v; }
+  else if (h < 300) { r = x; g = 0; b = v; }
+  else { r = v; g = 0; b = x; }
 }
 
 // 0..1, smooth up and down over period ms
@@ -1063,6 +1082,28 @@ void ledTick(bool laptop) {
     ledSet(0, 0, LED_MAX);
     return;
   }
+  if (kidMode != KM_OFF) {
+    int r = 0, g = 0, b = 0;
+    float k = 0.25f + 0.75f * breathe(3000);
+    if (kidMode == KM_MANIHA) { r = LED_MAX * k; g = LED_MAX * k * 0.12f; b = LED_MAX * k * 0.55f; }   // pink
+    else if (kidMode == KM_ABIHA) { r = LED_MAX * k * 0.55f; g = 0; b = LED_MAX * k; }               // purple
+    else if (kidMode == KM_RAINBOW) hsv(millis() / 25, LED_MAX, r, g, b);                           // all colours
+    else if (kidMode == KM_CANDY) hsv(275 + 55 * sin(millis() / 1300.0f), LED_MAX, r, g, b);        // pink-purple-blue
+    else {                                                                                          // sparkle
+      static uint32_t nextTwinkle = 0;
+      static int sh = 0;
+      static float level = 0;
+      if (millis() >= nextTwinkle) {
+        nextTwinkle = millis() + 90;
+        if (random(100) < 30) { sh = random(360); level = 1; }
+        else level *= 0.55f;
+      }
+      hsv(sh, LED_MAX * 2 > 255 ? 255 : LED_MAX * 2, r, g, b);
+      r *= level; g *= level; b *= level;
+    }
+    ledSet(r, g, b);
+    return;
+  }
   if (laptop && val(latest, "ms") == "playing") {
     int v = LED_MAX * breathe(3000);
     ledSet(0, v * 7 / 10, v);
@@ -1108,7 +1149,11 @@ void padsBegin() {
 }
 
 void toast(const char* msg) {
-  tft.fillRoundRect(140, 270, 200, 40, 8, C_HILITE);
+  toastIn(msg, C_HILITE);
+}
+
+void toastIn(const char* msg, uint16_t bg) {
+  tft.fillRoundRect(130, 270, 220, 40, 8, bg);
   tft.setTextDatum(middle_center);
   tft.setTextColor(TFT_WHITE);
   tft.setFont(&fonts::FreeSansBold12pt7b);
@@ -1140,21 +1185,54 @@ void padHold(int i) {
   }
 }
 
+void kidModeNext() {
+  kidMode = (kidMode + 1) % KM_COUNT;
+  prefs.putUChar("kid", kidMode);
+  uint16_t bg = kidMode == KM_MANIHA ? tft.color565(214, 51, 132)
+              : kidMode == KM_ABIHA  ? tft.color565(120, 60, 200)
+              : kidMode == KM_OFF    ? C_HILITE
+                                     : tft.color565(40, 90, 160);
+  if (!screenOff) toastIn(KM_NAME[kidMode], bg);
+}
+
 void padsTick() {
   uint32_t now = millis();
+  bool on[3];
+  for (int i = 0; i < 3; i++) on[i] = digitalRead(PAD_IO[i]) == HIGH;
+
+  // Pad 1 + pad 3 held together for 1 s: next colour mode. Their own actions are skipped.
+  static bool combo = false, comboFired = false;
+  static uint32_t comboSince = 0;
+  if (on[0] && on[2]) {
+    if (!combo) {
+      combo = true;
+      comboFired = false;
+      comboSince = now;
+      padHeld[0] = padHeld[2] = true;   // so releasing them later is not a tap
+    } else if (!comboFired && now - comboSince >= HOLD_MS) {
+      comboFired = true;
+      kidModeNext();
+    }
+  } else if (!on[0] && !on[2]) {
+    combo = false;
+  }
+
   for (int i = 0; i < 3; i++) {
-    bool on = digitalRead(PAD_IO[i]) == HIGH;
-    if (on && !padDown[i]) {
+    if (combo && i != 1) {          // pads 1 and 3 belong to the combo until both are released
+      padDown[i] = on[i];
+      continue;
+    }
+    if (on[i] && !padDown[i]) {
       padDown[i] = true;
       padHeld[i] = false;
       padSince[i] = now;
-    } else if (on && !padHeld[i] && now - padSince[i] >= HOLD_MS) {
+    } else if (on[i] && !padHeld[i] && now - padSince[i] >= HOLD_MS) {
       padHeld[i] = true;
       padHold(i);                           // fires while still touching, so you feel it happen
-    } else if (on && padHeld[i] && i == 2 && now >= padRepeat) {
+    } else if (on[i] && padHeld[i] && i == 2 && now >= padRepeat) {
       Serial.print("B|media=vol_down\n");  // pad 3 held: one step down every 0.3 s
       padRepeat = now + 300;
-    } else if (!on && padDown[i]) {
+    } else if (!on[i] && padDown[i]) {
       padDown[i] = false;
       if (!padHeld[i] && now - padSince[i] >= 30) padTap(i);   // ignore blips under 30 ms
     }
@@ -1212,6 +1290,8 @@ void setup() {
             rowS.createSprite(156, 24) && statS.createSprite(330, 20);
   Serial.printf("panel: sprites %s\n", ok ? "ok" : "FAILED (not enough memory)");
   padsBegin();
+  prefs.begin("panel", false);
+  kidMode = prefs.getUChar("kid", KM_OFF) % KM_COUNT;
   wifiStart();   // only if Wi-Fi is set up in secrets.h
 }
 

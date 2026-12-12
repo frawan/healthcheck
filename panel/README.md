@@ -165,3 +165,13 @@ The square LED marked **RGB** (GPIO 48) shows what's going on, brightest first:
 Brightness and timings are at the top of `status_panel.ino` (`LED_MAX`, `LED_PRE_MIN`,
 `LED_GLOW_MIN`). If the LED stays dark, close the small **RGB** solder bridge on the back of the
 board (some YD boards ship with it open).
+
+### Colour modes (for Maniha and Abiha)
+
+Hold **pad 1 and pad 3 together** for a second to switch the RGB light's colour mode. The name
+shows briefly on the screen, and the choice is remembered after power off:
+
+Normal lights → **Maniha mode** (pink breathe) → **Abiha mode** (purple breathe) → Rainbow →
+Candy (pink-purple-blue) → Sparkle → back to normal.
+
+Alerts and namaz lights still come first; the colour mode shows the rest of the time.
