@@ -168,7 +168,7 @@ board (some YD boards ship with it open).
 
 ### Colour modes (for Maniha, Abiha and Umar)
 
-Hold **pad 1 and pad 3 together** for a second to switch the RGB light's colour mode. The name
+Hold **any two pads together** for a second to switch the RGB light's colour mode. The name
 shows briefly on the screen, and the choice is remembered after power off:
 
 Normal lights → **Maniha mode** (pink breathe) → **Abiha mode** (purple breathe) → **Umar mode** (blue breathe) → Rainbow →

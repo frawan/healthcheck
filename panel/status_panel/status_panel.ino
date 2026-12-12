@@ -1004,7 +1004,7 @@ void alertDraw() {
 //           > touch pad (blue blink) > music playing (cyan breathe) > off
 uint32_t ledBlinkUntil = 0;
 
-// Colour modes for the kids: hold pad 1 and pad 3 together to switch. Remembered after power off.
+// Colour modes for the kids: hold any two pads together to switch. Remembered after power off.
 enum { KM_OFF, KM_MANIHA, KM_ABIHA, KM_UMAR, KM_RAINBOW, KM_CANDY, KM_SPARKLE, KM_COUNT };
 const char* KM_NAME[KM_COUNT] = {"Normal lights", "Maniha mode", "Abiha mode", "Umar mode", "Rainbow", "Candy", "Sparkle"};
 int kidMode = KM_OFF;
@@ -1202,25 +1202,27 @@ void padsTick() {
   bool on[3];
   for (int i = 0; i < 3; i++) on[i] = digitalRead(PAD_IO[i]) == HIGH;
 
-  // Pad 1 + pad 3 held together for 1 s: next colour mode. Their own actions are skipped.
+  // Any two pads held together for 1 s: next colour mode. The pads' own actions are skipped.
   static bool combo = false, comboFired = false;
   static uint32_t comboSince = 0;
-  if (on[0] && on[2]) {
+  int count = on[0] + on[1] + on[2];
+  if (count >= 2) {
     if (!combo) {
       combo = true;
       comboFired = false;
       comboSince = now;
-      padHeld[0] = padHeld[2] = true;   // so releasing them later is not a tap
+      for (int i = 0; i < 3; i++) if (on[i]) padHeld[i] = true;   // releasing them later is not a tap
     } else if (!comboFired && now - comboSince >= HOLD_MS) {
       comboFired = true;
       kidModeNext();
     }
-  } else if (!on[0] && !on[2]) {
+  } else if (count == 0) {
     combo = false;
   }
 
   for (int i = 0; i < 3; i++) {
-    if (combo && i != 1) {          // pads 1 and 3 belong to the combo until both are released
+    if (combo) {                    // all pads belong to the combo until every pad is released
+      if (on[i]) padHeld[i] = true;
       padDown[i] = on[i];
       continue;
     }
