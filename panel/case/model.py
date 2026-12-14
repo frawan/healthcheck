@@ -113,7 +113,7 @@ ESP_COMP_Z = DEPTH - COVER_T - 3.8          # component face of the board (parts
 esp_x0 = -IN_W / 2 + 0.3
 esp_y0 = -IN_H / 2 + 1.5
 usb_cut = box(-OUT_W / 2 - 1, -IN_W / 2 + 0.5, esp_y0 + ESP_W / 2 - 13, esp_y0 + ESP_W / 2 + 13,
-              ESP_COMP_Z - 2.5, ESP_COMP_Z + 5.5)
+              ESP_COMP_Z - 2.5, DEPTH + 1)          # open to the back edge, so the board slides in with the cover
 shell = shell - usb_cut
 
 # side screw holes (M2.5 x 8) into the cover tabs
