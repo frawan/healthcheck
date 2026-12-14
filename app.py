@@ -762,7 +762,7 @@ WEATHER = None
 class PanelLink:
     def __init__(self, sampler):
         self.sampler = sampler
-        self.state = "no panel"
+        self.state = "starting"
 
     @staticmethod
     def _find():
@@ -803,6 +803,8 @@ class PanelLink:
                     buf = b""
                     dev = self._find()
                     if not dev:
+                        if self.state != "no panel":
+                            print("No USB panel found (is the cable in the board's USB port, not COM?)")
                         self.state = "no panel"
                         time.sleep(3)
                         continue
@@ -821,8 +823,8 @@ class PanelLink:
                 time.sleep(0.05)
             except Exception:
                 # unplugged, or the port is in use (Arduino IDE upload / Serial Monitor): try again later
-                if self.state.startswith("connected"):
-                    print("USB panel disconnected or port busy")
+                if self.state != "panel busy or unplugged":
+                    print("USB panel disconnected or port busy (close Arduino IDE / Serial Monitor)")
                 self.state = "panel busy or unplugged"
                 try:
                     if ser is not None:
