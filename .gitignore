@@ -9,3 +9,5 @@ dist/
 panel/status_panel/secrets.h
 panel/status_panel/photos.h
 panel/photos/
+panel/status_panel/deen.h
+panel/tools/deen/data/

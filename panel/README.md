@@ -175,3 +175,15 @@ Normal lights → **Maniha mode** (pink breathe) → **Abiha mode** (purple brea
 Candy (pink-purple-blue) → Sparkle → back to normal.
 
 Alerts and namaz lights still come first; the colour mode shows the rest of the time.
+
+## Step 8: Ayah of the day and Hadith for kids
+
+Two more screens in the rotation: one Ayah card and one Hadith card per day, chosen by date (30 of each,
+so the list repeats every 30 days). The cards are pictures made on a computer, because the board can't
+draw Arabic or Urdu text. They live in `status_panel/deen.h`, which is ignored by git like `photos.h`.
+
+1. Put `deen.h` in the `status_panel` folder (made with `panel/tools/deen`, see its README).
+2. Upload `status_panel` as usual (Huge APP partition). No `deen.h` = the two screens are skipped.
+
+The cards take about 1.1 MB. With pictures too, keep `photos.h` small enough that both fit
+(about 1.8 MB together).

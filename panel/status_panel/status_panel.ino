@@ -1,9 +1,10 @@
 // System Status panel - live data from the laptop over USB, namaz times, clock, weather, pictures
 //
-// Screens, every 10 s: [alert] -> [stats] -> namaz -> clock -> [weather] -> [pictures]
+// Screens, every 10 s: [alert] -> [stats] -> namaz -> clock -> [ayah] -> [hadith] -> [weather] -> [pictures]
 //   alert: only while something is wrong on the laptop (CPU/RAM high, disk full, battery low, no internet)
 //   stats: only while the laptop is connected (run.bat running)
 //   weather: only when fresh weather is known (from run.bat, or over the hotspot)
+//   ayah / hadith: one card of each per day, only if deen.h is there (panel/tools/deen)
 // Touch pads: 1 next screen / hold screen, 2 play-pause / next track, 3 volume up / down.
 // Time: from the laptop (epoch field), or from the internet over Wi-Fi (optional, see secrets.example.h).
 //       The board has no clock battery: after a power cut it needs the laptop or Wi-Fi again.
@@ -48,6 +49,16 @@
 #define PHOTO_COUNT 0
 #endif
 
+// Optional Ayah of the day + Hadith for kids cards, made by panel/tools/deen (see its README).
+// Without deen.h the panel simply skips these two screens.
+#if __has_include("deen.h")
+#include "deen.h"
+#endif
+#ifndef DEEN_AYAH_N
+#define DEEN_AYAH_N 0
+#define DEEN_HADITH_N 0
+#endif
+
 // ---------------------------------------------------------------- settings
 static const char* CITY = "LAHORE";
 static const double LAT = 31.5204, LNG = 74.3587, TZ_HOURS = 5;   // Lahore, Pakistan Standard Time
@@ -70,7 +81,7 @@ static const int LED_GLOW_MIN = 5;             // white glow this many minutes f
 
 // Declared up here: Arduino adds function prototypes near the top of the sketch,
 // and buildCycle(..., Mode*) needs Mode to exist by then.
-enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO, M_CLOCK, M_WEATHER, M_ALERT };
+enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO, M_CLOCK, M_WEATHER, M_ALERT, M_AYAH, M_HADITH };
 
 // Touch pads (TTP223). Each pad is powered from its own pin, so no breadboard is needed.
 //   pad:          1 screen   2 media   3 volume
@@ -1127,6 +1138,24 @@ void drawPhoto() {
 #endif
 }
 
+// ---------------------------------------------------------------- Ayah / Hadith of the day
+// One card of each per day, the same all day; the list repeats every 30 days.
+void drawDeen(bool ayah) {
+#if DEEN_AYAH_N > 0 || DEEN_HADITH_N > 0
+  time_t now = time(nullptr);
+  tm t;
+  localtime_r(&now, &t);
+  long day = civilDay(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+  int n = ayah ? DEEN_AYAH_N : DEEN_HADITH_N;
+  if (n <= 0) return;
+  const DeenCard& c = ayah ? DEEN_AYAH[day % n] : DEEN_HADITH[day % n];
+  if (!tft.drawJpg(c.data, c.len, 0, 0)) {
+    tft.fillScreen(TFT_BLACK);
+    Serial.println("panel: card could not be read");
+  }
+#endif
+}
+
 // ---------------------------------------------------------------- setup / loop
 Mode mode = M_NONE;
 uint32_t modeSince = 0;
@@ -1251,6 +1280,8 @@ int buildCycle(bool laptop, Mode* list) {
   if (timeValid()) list[n++] = M_NAMAZ;
   else if (!laptop) list[n++] = M_NOTIME;
   if (timeValid()) list[n++] = M_CLOCK;
+  if (timeValid() && DEEN_AYAH_N > 0) list[n++] = M_AYAH;     // needs the date to pick today's card
+  if (timeValid() && DEEN_HADITH_N > 0) list[n++] = M_HADITH;
   if (weatherFresh()) list[n++] = M_WEATHER;
   if (PHOTO_COUNT > 0) list[n++] = M_PHOTO;
   return n;
@@ -1341,7 +1372,7 @@ void loop() {
   }
 
   // Which screen? Laptop: stats -> namaz -> picture. USB power only: namaz -> picture.
-  Mode cycle[8];
+  Mode cycle[10];
   int n = buildCycle(laptop, cycle);
   int at = -1;
   for (int i = 0; i < n; i++) if (cycle[i] == mode) at = i;
@@ -1380,6 +1411,8 @@ void loop() {
       clockFrame();
     } else if (mode == M_WEATHER) {
       weatherDraw();
+    } else if (mode == M_AYAH || mode == M_HADITH) {
+      drawDeen(mode == M_AYAH);
     } else if (mode == M_ALERT) {
       alertDraw();
     } else {
