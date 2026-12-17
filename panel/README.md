@@ -206,7 +206,7 @@ The last rate is kept on the board, and it's marked OLD in red after 2 days.
 1. Install the **AnimatedGIF** library (Library Manager, by Larry Bank).
 2. Put your GIFs in `status_panel/data` (ignored by git). Short file names, up to 8 GIFs.
 3. Run `python panel/tools/fit_gifs.py` to fit them to the screen (add `-small` for half size,
-   which plays much smoother). Keep the total under about 900 KB.
+   which plays much smoother). Keep the total under about 840 KB (the storage area is 896 KB).
 4. Install the LittleFS upload plugin once: download the `.vsix` from
    github.com/earlephilhower/arduino-littlefs-upload/releases into
    `C:\Users\<you>\.arduinoIDE\plugins\` (make the folder if needed) and restart Arduino IDE.

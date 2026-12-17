@@ -11,7 +11,7 @@ from PIL import Image, ImageSequence
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "status_panel", "data")
 KEEP = os.path.join(HERE, "..", "gifs_original")
-ROOM = 900 * 1024          # the storage area is 1 MB; leave some for the file system itself
+ROOM = 840 * 1024          # Huge APP storage is 896 KB; the file system needs some of it
 
 def fit(path, max_w, max_h):
     im = Image.open(path)
