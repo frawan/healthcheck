@@ -1,10 +1,12 @@
 // System Status panel - live data from the laptop over USB, namaz times, clock, weather, pictures
 //
-// Screens, every 10 s: [alert] -> [stats] -> namaz -> clock -> [ayah] -> [hadith] -> [weather] -> [pictures]
+// Screens, every 10 s: [alert] -> [stats] -> namaz -> clock -> [ayah] -> [hadith] -> [weather] -> [dollar] -> [GIF] -> [pictures]
 //   alert: only while something is wrong on the laptop (CPU/RAM high, disk full, battery low, no internet)
 //   stats: only while the laptop is connected (run.bat running)
 //   weather: only when fresh weather is known (from run.bat, or over the hotspot)
 //   ayah / hadith: one card of each per day, only if deen.h is there (panel/tools/deen)
+//   dollar: mid-market USD rate and the POC rate (x 0.97), if RATE_API_KEY is in secrets.h
+//   GIFs: from the board's storage (status_panel/data), if the AnimatedGIF library is installed
 // Touch pads: 1 next screen / hold screen, 2 play-pause / next track, 3 volume up / down.
 // Time: from the laptop (epoch field), or from the internet over Wi-Fi (optional, see secrets.example.h).
 //       The board has no clock battery: after a power cut it needs the laptop or Wi-Fi again.
@@ -35,6 +37,9 @@
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif
+#ifndef RATE_API_KEY
+#define RATE_API_KEY ""   // ExchangeRate-API key for the dollar screen (in secrets.h)
+#endif
 #ifndef WIFI_SSID
 #define WIFI_SSID ""
 #define WIFI_PASS ""
@@ -51,6 +56,19 @@
 
 // Optional Ayah of the day + Hadith for kids cards, made by panel/tools/deen (see its README).
 // Without deen.h the panel simply skips these two screens.
+// Optional GIF screen: needs the AnimatedGIF library (Library Manager) and GIFs uploaded from the
+// sketch's data folder with the LittleFS upload tool. Without the library the screen is skipped.
+#if __has_include(<AnimatedGIF.h>)
+#include <AnimatedGIF.h>
+#include <LittleFS.h>
+#define HAVE_GIF 1
+#else
+#define HAVE_GIF 0
+struct GIFDRAW;   // keeps generated prototypes valid when the library isn't installed
+struct GIFFILE;
+#endif
+#include <WiFiClientSecure.h>
+
 #if __has_include("deen.h")
 #include "deen.h"
 #endif
@@ -81,7 +99,7 @@ static const int LED_GLOW_MIN = 5;             // white glow this many minutes f
 
 // Declared up here: Arduino adds function prototypes near the top of the sketch,
 // and buildCycle(..., Mode*) needs Mode to exist by then.
-enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO, M_CLOCK, M_WEATHER, M_ALERT, M_AYAH, M_HADITH };
+enum Mode { M_NONE, M_STATUS, M_NAMAZ, M_NOTIME, M_PHOTO, M_CLOCK, M_WEATHER, M_ALERT, M_AYAH, M_HADITH, M_USD, M_GIF };
 
 // Touch pads (TTP223). Each pad is powered from its own pin, so no breadboard is needed.
 //   pad:          1 screen   2 media   3 volume
@@ -476,7 +494,10 @@ void wifiTick(bool laptop) {
   if (wifiOn) {
     if (WiFi.status() == WL_CONNECTED && !wifiConnectedAt) wifiConnectedAt = millis();
     bool synced = wifiConnectedAt && millis() - wifiConnectedAt > 15000 && timeValid();
-    if (synced) weatherFetchBoard();   // takes a second or two
+    if (synced) {
+      weatherFetchBoard();   // takes a second or two
+      usdFetchBoardIfDue();
+    }
     if (synced || millis() - wifiStartedAt > 60000) wifiStop();
   } else if (!laptop && (long)(millis() - wifiNextTry) >= 0) {
     wifiStart();
@@ -1156,6 +1177,239 @@ void drawDeen(bool ayah) {
 #endif
 }
 
+// ---------------------------------------------------------------- dollar rate
+// Mid-market USD -> PKR from ExchangeRate-API (updated once a day), plus the POC rate (x 0.97).
+// From run.bat ("usd=rate,unixtime") or, without the laptop, over the hotspot. The last rate is
+// kept in flash, so it shows after a restart too, always with the date and time of the rate.
+const float POC_FACTOR = 0.97f;
+float usdPkr = 0;
+time_t usdAt = 0;           // when ExchangeRate-API updated this rate
+time_t usdDrawn = -1;
+uint32_t usdTriedMs = 0;
+
+void usdSet(float r, time_t at) {
+  if (r < 50 || r > 2000 || at < 1735689600) return;
+  if (at == usdAt && r == usdPkr) return;
+  usdPkr = r;
+  usdAt = at;
+  prefs.putFloat("usd", usdPkr);
+  prefs.putULong("usdt", (uint32_t)usdAt);
+}
+
+void usdFromLaptop(const String& v) {
+  int c = v.indexOf(',');
+  if (c < 0) return;
+  usdSet(v.substring(0, c).toFloat(), (time_t)v.substring(c + 1).toInt());
+}
+
+long jsonLong(const String& j, const char* key) {
+  String k = String("\"") + key + "\":";
+  int i = j.indexOf(k);
+  return i < 0 ? 0 : j.substring(i + k.length(), i + k.length() + 14).toInt();
+}
+
+void usdFetchBoardIfDue() {
+  if (!strlen(RATE_API_KEY)) return;
+  bool stale = !usdPkr || time(nullptr) - usdAt > 24 * 3600;   // a new rate comes once a day
+  if (!stale || (usdTriedMs && millis() - usdTriedMs < 3UL * 3600 * 1000)) return;
+  usdTriedMs = millis() ? millis() : 1;
+  char url[160];
+  snprintf(url, sizeof(url), "https://v6.exchangerate-api.com/v6/%s/latest/USD", RATE_API_KEY);
+  // The rate service is HTTPS only. The board doesn't carry certificates, so the connection is
+  // encrypted but the server isn't verified. At stake: this free key and the displayed rate.
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(8000);
+  if (!http.begin(client, url)) return;
+  int code = http.GET();
+  String j = code == 200 ? http.getString() : String();
+  http.end();
+  if (code != 200 || j.indexOf("\"result\":\"success\"") < 0) {
+    Serial.printf("panel: dollar rate failed (%d)\n", code);   // never print the URL: it holds the key
+    return;
+  }
+  int c = j.indexOf("\"conversion_rates\":{");
+  bool ok = true;
+  float r = c < 0 ? 0 : jsonNum(j, c, "PKR", ok);
+  if (!ok) return;
+  usdSet(r, (time_t)jsonLong(j, "time_last_update_unix"));
+  Serial.println("panel: dollar rate updated");
+}
+
+String rupees(float v) {
+  char b[24];
+  snprintf(b, sizeof(b), "Rs %.2f", v);
+  return String(b);
+}
+
+void usdDraw() {
+  usdDrawn = usdAt;
+  tft.fillScreen(TFT_BLACK);
+  tft.setTextDatum(top_left);
+  tft.setTextSize(1);
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  tft.setTextColor(C_CYAN, TFT_BLACK);
+  tft.drawString("US DOLLAR", 14, 10);
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextColor(C_DIM, TFT_BLACK);
+  tft.setTextDatum(top_right);
+  tft.drawString("mid-market rate", 466, 14);
+  tft.drawFastHLine(14, 42, 452, C_LINE);
+
+  tft.setTextDatum(middle_center);
+  tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextSize(1.7);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.drawString(rupees(usdPkr), 240, 108);
+  tft.setTextSize(1);
+
+  tft.setFont(&fonts::FreeSans12pt7b);
+  tft.setTextColor(C_LABEL, TFT_BLACK);
+  tft.drawString("POC rate (x 0.97)", 240, 180);
+  tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextColor(C_AMBER, TFT_BLACK);
+  tft.drawString(rupees(usdPkr * POC_FACTOR), 240, 222);
+
+  tft.drawFastHLine(14, 262, 452, C_LINE);
+  char when[48];
+  tm t;
+  localtime_r(&usdAt, &t);
+  strftime(when, sizeof(when), "Rate of %a %d %b, %I:%M %p", &t);
+  bool old = time(nullptr) - usdAt > 48 * 3600;
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextDatum(middle_left);
+  tft.setTextColor(old ? C_RED : C_DIM, TFT_BLACK);
+  tft.drawString(old ? String(when) + "  (OLD)" : String(when), 14, 290);
+  tft.setTextDatum(middle_right);
+  tft.setTextColor(C_DIM, TFT_BLACK);
+  tft.drawString("ExchangeRate-API", 466, 290);
+}
+
+// ---------------------------------------------------------------- GIF screen
+// Plays the GIFs from the board's LittleFS storage (uploaded from status_panel/data), one per turn,
+// looping for the normal 10 seconds. Frames are drawn one at a time from loop(), so the pads and
+// the laptop link keep working while it plays.
+#if HAVE_GIF
+AnimatedGIF gif;
+File gifFile;
+const int GIF_MAX = 8;
+String gifNames[GIF_MAX];
+int gifCount = 0, gifIdx = 0, gifX = 0, gifY = 0;
+bool gifOpen = false;
+uint32_t gifNextFrame = 0;
+uint16_t gifLine[480];
+
+void* gifOpenCb(const char* fn, int32_t* size) {
+  gifFile = LittleFS.open(fn, "r");
+  if (!gifFile) return nullptr;
+  *size = gifFile.size();
+  return &gifFile;
+}
+void gifCloseCb(void* h) {
+  if (h) ((File*)h)->close();
+}
+int32_t gifReadCb(GIFFILE* pf, uint8_t* buf, int32_t len) {
+  File* f = (File*)pf->fHandle;
+  int32_t left = pf->iSize - pf->iPos;
+  if (len > left) len = left;
+  if (len <= 0) return 0;
+  int32_t n = f->read(buf, len);
+  pf->iPos = (int32_t)f->position();
+  return n;
+}
+int32_t gifSeekCb(GIFFILE* pf, int32_t pos) {
+  File* f = (File*)pf->fHandle;
+  f->seek(pos);
+  pf->iPos = (int32_t)f->position();
+  return pf->iPos;
+}
+void gifDrawCb(GIFDRAW* d) {
+  int y = d->iY + d->y + gifY;
+  if (y < 0 || y >= 320) return;
+  int w = d->iWidth, x0 = d->iX + gifX;
+  if (x0 + w > 480) w = 480 - x0;
+  if (w <= 0) return;
+  uint8_t* px = d->pPixels;
+  uint16_t* pal = d->pPalette;
+  if (d->ucDisposalMethod == 2) {            // "restore to background"
+    for (int x = 0; x < w; x++) if (px[x] == d->ucTransparent) px[x] = d->ucBackground;
+    d->ucHasTransparency = 0;
+  }
+  if (d->ucHasTransparency) {                // draw only the non-transparent runs
+    uint8_t tr = d->ucTransparent;
+    int x = 0;
+    while (x < w) {
+      while (x < w && px[x] == tr) x++;
+      int start = x, n = 0;
+      while (x < w && px[x] != tr) gifLine[n++] = pal[px[x++]];
+      if (n) tft.pushImage(x0 + start, y, n, 1, gifLine);
+    }
+  } else {
+    for (int x = 0; x < w; x++) gifLine[x] = pal[px[x]];
+    tft.pushImage(x0, y, w, 1, gifLine);
+  }
+}
+
+void gifBegin() {
+  gif.begin(LITTLE_ENDIAN_PIXELS);
+  if (!LittleFS.begin(false)) {
+    Serial.println("panel: no GIF storage (upload the data folder with the LittleFS tool)");
+    return;
+  }
+  File root = LittleFS.open("/");
+  for (File f = root.openNextFile(); f && gifCount < GIF_MAX; f = root.openNextFile()) {
+    String n = f.name();
+    String low = n;
+    low.toLowerCase();
+    if (!f.isDirectory() && low.endsWith(".gif")) gifNames[gifCount++] = n.startsWith("/") ? n : "/" + n;
+  }
+  Serial.printf("panel: %d GIF(s)\n", gifCount);
+}
+
+bool gifStart() {
+  if (!gifCount) return false;
+  const char* name = gifNames[gifIdx % gifCount].c_str();
+  if (!gif.open(name, gifOpenCb, gifCloseCb, gifReadCb, gifSeekCb, gifDrawCb)) {
+    Serial.printf("panel: can't play %s\n", name);
+    gifIdx++;
+    return false;
+  }
+  gifX = (480 - gif.getCanvasWidth()) / 2;     // smaller GIFs sit in the middle
+  gifY = (320 - gif.getCanvasHeight()) / 2;
+  if (gifX < 0) gifX = 0;
+  if (gifY < 0) gifY = 0;
+  tft.fillScreen(TFT_BLACK);
+  gifOpen = true;
+  gifNextFrame = millis();
+  return true;
+}
+
+void gifTick() {
+  if (!gifOpen || (long)(millis() - gifNextFrame) < 0) return;
+  int wait = 0;
+  tft.startWrite();
+  int r = gif.playFrame(false, &wait);
+  tft.endWrite();
+  if (r == 0) gif.reset();                     // last frame: loop again
+  if (r < 0) { gif.close(); gifOpen = false; return; }
+  gifNextFrame = millis() + (wait > 10 ? wait : 40);
+}
+
+void gifStop() {
+  if (!gifOpen) return;
+  gif.close();
+  gifOpen = false;
+  gifIdx = (gifIdx + 1) % (gifCount ? gifCount : 1);   // next GIF next time
+}
+#else
+const int gifCount = 0;
+void gifBegin() {}
+bool gifStart() { return false; }
+void gifTick() {}
+void gifStop() {}
+#endif
+
 // ---------------------------------------------------------------- setup / loop
 Mode mode = M_NONE;
 uint32_t modeSince = 0;
@@ -1283,6 +1537,8 @@ int buildCycle(bool laptop, Mode* list) {
   if (timeValid() && DEEN_AYAH_N > 0) list[n++] = M_AYAH;     // needs the date to pick today's card
   if (timeValid() && DEEN_HADITH_N > 0) list[n++] = M_HADITH;
   if (weatherFresh()) list[n++] = M_WEATHER;
+  if (usdPkr > 0 && timeValid()) list[n++] = M_USD;
+  if (gifCount > 0) list[n++] = M_GIF;
   if (PHOTO_COUNT > 0) list[n++] = M_PHOTO;
   return n;
 }
@@ -1327,6 +1583,9 @@ void setup() {
   padsBegin();
   prefs.begin("panel", false);
   kidMode = prefs.getUChar("kid", KM_OFF) % KM_COUNT;
+  usdPkr = prefs.getFloat("usd", 0);
+  usdAt = (time_t)prefs.getULong("usdt", 0);
+  gifBegin();
   wifiStart();   // only if Wi-Fi is set up in secrets.h
 }
 
@@ -1351,6 +1610,7 @@ void loop() {
     waiting = false;
     setTimeFromLaptop(val(latest, "epoch"));
     weatherFromLaptop(val(latest, "w"), val(latest, "wat"));
+    usdFromLaptop(val(latest, "usd"));
     alertsUpdate(latest);
   }
   if (!waiting && millis() - lastData > 4000) waiting = true;
@@ -1372,7 +1632,7 @@ void loop() {
   }
 
   // Which screen? Laptop: stats -> namaz -> picture. USB power only: namaz -> picture.
-  Mode cycle[10];
+  Mode cycle[12];
   int n = buildCycle(laptop, cycle);
   int at = -1;
   for (int i = 0; i < n; i++) if (cycle[i] == mode) at = i;
@@ -1398,6 +1658,7 @@ void loop() {
   }
 
   if (want != mode) {
+    if (mode == M_GIF) gifStop();
     mode = want;
     modeSince = millis();
     if (mode == M_STATUS) {
@@ -1413,6 +1674,10 @@ void loop() {
       weatherDraw();
     } else if (mode == M_AYAH || mode == M_HADITH) {
       drawDeen(mode == M_AYAH);
+    } else if (mode == M_USD) {
+      usdDraw();
+    } else if (mode == M_GIF) {
+      if (!gifStart()) modeSince = 0;          // couldn't play: move on at once
     } else if (mode == M_ALERT) {
       alertDraw();
     } else {
@@ -1422,7 +1687,10 @@ void loop() {
     drawData(latest);
   } else if (mode == M_WEATHER && wx.at != wxDrawn) {
     weatherDraw();   // new weather arrived while it's on screen
+  } else if (mode == M_USD && usdAt != usdDrawn) {
+    usdDraw();       // a new rate arrived while it's on screen
   }
+  if (mode == M_GIF) gifTick();
   if (mode == M_NAMAZ) namazTick();
   if (mode == M_CLOCK) clockTick();
   delay(10);

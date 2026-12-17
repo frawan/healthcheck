@@ -187,3 +187,29 @@ draw Arabic or Urdu text. They live in `status_panel/deen.h`, which is ignored b
 
 The cards take about 1.1 MB. With pictures too, keep `photos.h` small enough that both fit
 (about 1.8 MB together).
+
+## Step 9: Dollar rate
+
+A screen with the US dollar mid-market rate in rupees, the POC rate (rate x 0.97) under it, and the
+date and time of the rate. The rate comes from ExchangeRate-API (free key, updated once a day).
+
+1. Make a free key at exchangerate-api.com.
+2. Add it to `status_panel/secrets.h` (ignored by git):
+   `#define RATE_API_KEY "your-key"`
+3. Upload `status_panel`. run.bat reads the key from the same `secrets.h`, so it's kept in one place.
+
+With run.bat running the laptop fetches the rate; without it the board fetches it over the hotspot.
+The last rate is kept on the board, and it's marked OLD in red after 2 days.
+
+## Step 10: GIFs
+
+1. Install the **AnimatedGIF** library (Library Manager, by Larry Bank).
+2. Put your GIFs in `status_panel/data` (ignored by git). Short file names, up to 8 GIFs.
+3. Run `python panel/tools/fit_gifs.py` to fit them to the screen (add `-small` for half size,
+   which plays much smoother). Keep the total under about 900 KB.
+4. Install the LittleFS upload plugin once: download the `.vsix` from
+   github.com/earlephilhower/arduino-littlefs-upload/releases into
+   `C:\Users\<you>\.arduinoIDE\plugins\` (make the folder if needed) and restart Arduino IDE.
+5. Close run.bat and the Serial Monitor. In Arduino IDE press Ctrl+Shift+P and choose
+   **Upload LittleFS to Pico/ESP8266/ESP32**. Keep the partition on Huge APP: the GIFs go in its 1 MB storage area.
+6. Upload `status_panel` as usual (only needed once after installing the library).

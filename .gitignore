@@ -11,3 +11,5 @@ panel/status_panel/photos.h
 panel/photos/
 panel/status_panel/deen.h
 panel/tools/deen/data/
+panel/status_panel/data/
+panel/gifs_original/

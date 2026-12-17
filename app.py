@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.8.0"
+VERSION = "2.9.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
@@ -693,6 +693,8 @@ def panel_line(d):
     ]
     if WEATHER:
         fields += WEATHER.fields()
+    if RATES:
+        fields += RATES.fields()
     return "S|" + "|".join(f"{k}={v}" for k, v in fields) + "\n"
 
 
@@ -757,6 +759,66 @@ class Weather:
 
 
 WEATHER = None
+
+
+class Rates:
+    """US dollar to rupee (mid-market) from ExchangeRate-API, for the panel's dollar screen. The key is read
+    from panel/status_panel/secrets.h (RATE_API_KEY), the same git-ignored file the board uses, so it is
+    kept in one place and never in the page or the repo. Their free plan updates once a day, so we only
+    fetch when they say a new rate is due (at most once an hour), and only while the panel is connected."""
+    URL = "https://v6.exchangerate-api.com/v6/{key}/latest/USD"
+
+    def __init__(self):
+        self.key = self._read_key()
+        self.pkr = 0.0
+        self.at = 0          # when ExchangeRate-API last updated the rate (unix time)
+        self.next_due = 0.0
+        self.tried = 0.0
+
+    @staticmethod
+    def _read_key():
+        path = os.path.join(CONFIG_DIR, "panel", "status_panel", "secrets.h")
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                m = re.search(r'^\s*#define\s+RATE_API_KEY\s+"([A-Za-z0-9]+)"', f.read(), re.M)
+            return m.group(1) if m else ""
+        except OSError:
+            return ""
+
+    def fields(self):
+        if not self.pkr:
+            return []
+        return [("usd", f"{self.pkr:.4f},{int(self.at)}")]
+
+    def _fetch(self):
+        import urllib.request
+        req = urllib.request.Request(self.URL.format(key=self.key), headers={"User-Agent": "SystemStatus/" + VERSION})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            j = json.loads(r.read(100_000).decode("utf-8"))
+        if j.get("result") != "success":
+            raise ValueError(j.get("error-type", "failed"))   # never print the URL: it holds the key
+        pkr = float(j["conversion_rates"]["PKR"])
+        if not 50 < pkr < 2000:
+            raise ValueError("rate out of range")
+        self.pkr, self.at = pkr, int(j.get("time_last_update_unix", time.time()))
+        self.next_due = float(j.get("time_next_update_unix", time.time() + 6 * 3600))
+
+    def run(self):
+        if not self.key:
+            return            # no key in secrets.h: no dollar screen
+        while True:
+            busy = PANEL is not None and PANEL.state.startswith("connected")
+            now = time.time()
+            if busy and now >= self.next_due and now - self.tried > 3600:
+                self.tried = now
+                try:
+                    self._fetch()
+                except Exception as e:
+                    print("Dollar rate: could not update (" + type(e).__name__ + ")")
+            time.sleep(10)
+
+
+RATES = None
 
 
 class PanelLink:
@@ -1200,11 +1262,13 @@ def main():
     threading.Thread(target=s.run, daemon=True).start()
     threading.Thread(target=s.run_net, daemon=True).start()
     threading.Thread(target=s.run_inet, daemon=True).start()
-    global PHONE, MEDIA, PANEL, WEATHER
+    global PHONE, MEDIA, PANEL, WEATHER, RATES
     MEDIA = Media(s)
     threading.Thread(target=MEDIA.run, daemon=True).start()
     WEATHER = Weather()
     threading.Thread(target=WEATHER.run, daemon=True).start()
+    RATES = Rates()
+    threading.Thread(target=RATES.run, daemon=True).start()
     PANEL = PanelLink(s)
     threading.Thread(target=PANEL.run, daemon=True).start()
     PHONE = PhoneLink()
