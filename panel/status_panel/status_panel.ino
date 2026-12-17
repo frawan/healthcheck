@@ -56,17 +56,12 @@
 
 // Optional Ayah of the day + Hadith for kids cards, made by panel/tools/deen (see its README).
 // Without deen.h the panel simply skips these two screens.
-// Optional GIF screen: needs the AnimatedGIF library (Library Manager) and GIFs uploaded from the
-// sketch's data folder with the LittleFS upload tool. Without the library the screen is skipped.
-#if __has_include(<AnimatedGIF.h>)
+// GIF screen: needs the AnimatedGIF library (Library Manager, by Larry Bank) and GIFs uploaded from
+// the sketch's data folder with the LittleFS upload tool. No GIFs uploaded = the screen is skipped.
+// (Included directly: Arduino only finds a library when it sees a plain #include of it.)
 #include <AnimatedGIF.h>
 #include <LittleFS.h>
 #define HAVE_GIF 1
-#else
-#define HAVE_GIF 0
-struct GIFDRAW;   // keeps generated prototypes valid when the library isn't installed
-struct GIFFILE;
-#endif
 #include <WiFiClientSecure.h>
 
 #if __has_include("deen.h")

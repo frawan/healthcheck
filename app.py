@@ -802,10 +802,13 @@ class Rates:
             raise ValueError("rate out of range")
         self.pkr, self.at = pkr, int(j.get("time_last_update_unix", time.time()))
         self.next_due = float(j.get("time_next_update_unix", time.time() + 6 * 3600))
+        print(f"Dollar rate: {pkr:.2f} sent to the panel")
 
     def run(self):
         if not self.key:
-            return            # no key in secrets.h: no dollar screen
+            print("Dollar rate: no RATE_API_KEY in panel/status_panel/secrets.h, so no dollar screen")
+            return
+        print("Dollar rate: key found, fetching once the panel is connected")
         while True:
             busy = PANEL is not None and PANEL.state.startswith("connected")
             now = time.time()

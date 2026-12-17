@@ -203,7 +203,7 @@ The last rate is kept on the board, and it's marked OLD in red after 2 days.
 
 ## Step 10: GIFs
 
-1. Install the **AnimatedGIF** library (Library Manager, by Larry Bank).
+1. Install the **AnimatedGIF** library (Library Manager, by Larry Bank). The sketch needs it to compile.
 2. Put your GIFs in `status_panel/data` (ignored by git). Short file names, up to 8 GIFs.
 3. Run `python panel/tools/fit_gifs.py` to fit them to the screen (add `-small` for half size,
    which plays much smoother). Keep the total under about 840 KB (the storage area is 896 KB).
