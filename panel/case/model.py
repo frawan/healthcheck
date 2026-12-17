@@ -131,6 +131,11 @@ for sx in (-1, 1):
     tab = box(tx, tx + 6, TAB_Y[sx] - 6, TAB_Y[sx] + 6, DEPTH - 8, DEPTH - COVER_T + 0.01)
     hole = Manifold.cylinder(14, 1.05, 1.05, SEG).rotate([0, 90, 0]).translate([sx * (IN_W / 2) - 7, TAB_Y[sx], SCREW_Z])
     cov = cov + tab - hole
+# arrow engraved on the inside face, pointing to the top (pads side): the tabs are at different
+# heights, so the cover only fits one way round
+from manifold3d import CrossSection
+arrow = CrossSection([[(-1.5, 0), (1.5, 0), (1.5, 6), (4, 6), (0, 11), (-4, 6), (-1.5, 6)]])
+cov = cov - arrow.extrude(0.6).translate([-10.0, 9.0, DEPTH - COVER_T - 0.1])
 # slot block that holds the far (antenna) end of the ESP32 board
 slot_x = esp_x0 + ESP_L - 0.5
 blk = box(slot_x - 2, slot_x + 4, esp_y0 + 3, esp_y0 + ESP_W - 3, ESP_COMP_Z - 2.5, DEPTH - COVER_T + 0.01)
