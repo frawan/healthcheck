@@ -207,7 +207,7 @@ if __name__ == "__main__":
     shell, cov = MX(shell), MX(cov)
     stats("shell", shell); stats("cover", cov)
     stl(shell, "panel_case_front.stl")                                   # print face-down
-    stl(cov.mirror([0, 0, 1]).translate([0, 0, DEPTH]), "panel_case_back.stl")   # print outside-face down
+    stl(cov.rotate([180, 0, 0]).translate([0, 0, DEPTH]), "panel_case_back.stl")   # print outside-face down (turned over, NOT mirrored)
     parts = {"shell": shell, "cover": cov, "pcb": MX(screen_pcb), "glass": MX(glass),
              "esp": MX(esp + esp_mod), "usbc": MX(usbc), "led": MX(led), "pads": MX(pads),
              "spk": MX(speaker), "dfp": MX(dfp), "fled": MX(front_led)}
