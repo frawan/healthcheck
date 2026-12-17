@@ -123,10 +123,11 @@ for sx in (-1, 1):
     shell = shell - Manifold.cylinder(10, 1.4, 1.4, SEG).rotate([0, 90, 0]).translate([sx * OUT_W / 2 - 5, TAB_Y[sx], SCREW_Z])
 
 # ---------------- back cover (sits inside the back opening, flush)
-cov = rbox(IN_W - 0.4, IN_H - 0.4, 0.8, DEPTH - COVER_T, DEPTH)
+CL = 0.5                                     # clearance per side: 0.2 mm was too tight for a real print
+cov = rbox(IN_W - 2 * CL, IN_H - 2 * CL, 1.0, DEPTH - COVER_T, DEPTH)
 # tabs along the left/right walls, with pilot holes for the side screws
 for sx in (-1, 1):
-    tx = sx * (IN_W / 2 - 0.2) - (6 if sx > 0 else 0)
+    tx = sx * (IN_W / 2 - CL) - (6 if sx > 0 else 0)
     tab = box(tx, tx + 6, TAB_Y[sx] - 6, TAB_Y[sx] + 6, DEPTH - 8, DEPTH - COVER_T + 0.01)
     hole = Manifold.cylinder(14, 1.05, 1.05, SEG).rotate([0, 90, 0]).translate([sx * (IN_W / 2) - 7, TAB_Y[sx], SCREW_Z])
     cov = cov + tab - hole

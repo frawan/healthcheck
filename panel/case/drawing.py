@@ -155,11 +155,11 @@ vdim(BZ(G['FL_Z'] + 7), by + D, bx + X(0) + 8, f"{G['FL_Z'] - 7:.0f}")
 
 # ---- back cover, seen from outside (from behind the case)
 cx0, cy0 = 20, 44
-CW, CH = G['IN_W'] - 0.4, G['IN_H'] - 0.4
+CW, CH = G['IN_W'] - 2 * G['CL'], G['IN_H'] - 2 * G['CL']
 CX = lambda x_pre: cx0 + CW / 2 - x_pre        # from behind, left and right swap
 CY = lambda y: cy0 + y + CH / 2
 text(cx0, cy0 + CH + 11, 'BACK COVER (seen from outside, behind the case)', 8, INK, 'l', True)
-rect(cx0, cy0, CW, CH, r=0.8)
+rect(cx0, cy0, CW, CH, r=1.0)
 for i in range(-3, 4):
     for j in range(-3, 4):
         if i * i + j * j <= 10:
