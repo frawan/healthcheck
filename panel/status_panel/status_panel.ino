@@ -1347,7 +1347,7 @@ void gifDrawCb(GIFDRAW* d) {
 }
 
 void gifBegin() {
-  gif.begin(LITTLE_ENDIAN_PIXELS);
+  gif.begin(BIG_ENDIAN_PIXELS);    // LovyanGFX takes 16-bit pixels byte-swapped; little-endian gave wrong colours
   if (!LittleFS.begin(false)) {
     Serial.println("panel: no GIF storage (upload the data folder with the LittleFS tool)");
     return;
