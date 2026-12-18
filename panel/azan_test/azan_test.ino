@@ -7,6 +7,7 @@
 //   DFPlayer SPK1 / SPK2 -> the speaker's two pads (either way round)
 //   HW-479 R -> GPIO 40, G -> GPIO 41, B -> GPIO 42, "-" (GND) -> board GND
 //
+// Without an SD card it still reports whether the wiring works (and the light test runs).
 // SD card (FAT32): folder "mp3" with your file named 0001.mp3 (and 0002.mp3 ... if you like).
 //
 // Serial Monitor at 115200: it says what it finds. Type 1 to play 0001.mp3, s to stop,
@@ -38,7 +39,15 @@ void setup() {
   delay(1000);                      // the DFPlayer needs a moment after power-up
   dfOk = df.begin(dfSerial, true, true);
   if (!dfOk) {
-    Serial.println("DFPlayer NOT found: check VCC/GND, RX/TX not swapped, SD card inserted.");
+    // begin() only succeeds with a card in. Its last message still tells us if the wiring works.
+    uint8_t t = df.readType();
+    if (t == TimeOut) {
+      Serial.println("DFPlayer did NOT answer: check VCC/GND, and swap the TX/RX wires (keep the 1K on DFPlayer RX).");
+    } else if (t == DFPlayerError && df.read() == Busy) {
+      Serial.println("DFPlayer answers: power and TX/RX wiring are OK. No SD card found (insert one to play).");
+    } else {
+      Serial.printf("DFPlayer answers (message type %d): wiring OK, but it isn't ready. Check the SD card.\n", t);
+    }
     return;
   }
   df.volume(volume);
