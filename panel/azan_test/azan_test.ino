@@ -30,6 +30,26 @@ void rgb(int r, int g, int b) {
   analogWrite(LED_B, b);
 }
 
+// Sends a reset to the DFPlayer by hand and prints every byte it answers, in hex.
+// A healthy answer looks like: 7E FF 06 3F ... EF  (or 7E FF 06 40 ... EF when there is no card).
+// Nothing at all = TX/RX or GND not connected. Random bytes = loose GND or a bad wire.
+void rawCheck() {
+  const uint8_t reset[] = {0x7E, 0xFF, 0x06, 0x0C, 0x00, 0x00, 0x00, 0xFE, 0xEF, 0xEF};
+  while (dfSerial.available()) dfSerial.read();
+  dfSerial.write(reset, sizeof(reset));
+  Serial.print("Raw answer: ");
+  uint32_t start = millis();
+  int n = 0;
+  while (millis() - start < 3000) {
+    if (dfSerial.available()) {
+      Serial.printf("%02X ", dfSerial.read());
+      n++;
+    }
+  }
+  Serial.println(n ? "" : "(nothing)");
+  Serial.printf("%d bytes. Send me this line.\n", n);
+}
+
 void setup() {
   Serial.begin(115200);
   delay(1500);
@@ -46,8 +66,9 @@ void setup() {
     } else if (t == DFPlayerError && df.read() == Busy) {
       Serial.println("DFPlayer answers: power and TX/RX wiring are OK. No SD card found (insert one to play).");
     } else {
-      Serial.printf("DFPlayer answers (message type %d): wiring OK, but it isn't ready. Check the SD card.\n", t);
+      Serial.printf("DFPlayer sent something unclear (message type %d). Raw check follows.\n", t);
     }
+    rawCheck();
     return;
   }
   df.volume(volume);
