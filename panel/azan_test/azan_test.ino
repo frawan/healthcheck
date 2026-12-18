@@ -33,21 +33,29 @@ void rgb(int r, int g, int b) {
 // Sends a reset to the DFPlayer by hand and prints every byte it answers, in hex.
 // A healthy answer looks like: 7E FF 06 3F ... EF  (or 7E FF 06 40 ... EF when there is no card).
 // Nothing at all = TX/RX or GND not connected. Random bytes = loose GND or a bad wire.
-void rawCheck() {
-  const uint8_t reset[] = {0x7E, 0xFF, 0x06, 0x0C, 0x00, 0x00, 0x00, 0xFE, 0xEF, 0xEF};
-  while (dfSerial.available()) dfSerial.read();
-  dfSerial.write(reset, sizeof(reset));
-  Serial.print("Raw answer: ");
+void rawRead(uint32_t ms) {
   uint32_t start = millis();
   int n = 0;
-  while (millis() - start < 3000) {
+  while (millis() - start < ms) {
     if (dfSerial.available()) {
       Serial.printf("%02X ", dfSerial.read());
       n++;
     }
   }
-  Serial.println(n ? "" : "(nothing)");
-  Serial.printf("%d bytes. Send me this line.\n", n);
+  Serial.printf("%s(%d bytes)\n", n ? "" : "nothing ", n);
+}
+
+void rawCheck() {
+  const uint8_t reset[] = {0x7E, 0xFF, 0x06, 0x0C, 0x00, 0x00, 0x00, 0xFE, 0xEF, 0xEF};
+  const uint8_t query[] = {0x7E, 0xFF, 0x06, 0x3F, 0x00, 0x00, 0x00, 0xFE, 0xBC, 0xEF};   // "which storage is online?"
+  while (dfSerial.available()) dfSerial.read();
+  dfSerial.write(reset, sizeof(reset));
+  Serial.print("After reset (5 s): ");
+  rawRead(5000);                      // the DFPlayer restarts; its start-up message can take a few seconds
+  dfSerial.write(query, sizeof(query));
+  Serial.print("After query (1 s): ");
+  rawRead(1000);
+  Serial.println("Send me these two lines.");
 }
 
 void setup() {
