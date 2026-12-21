@@ -84,7 +84,7 @@ static const int PAD_IO[3]  = {4, 5, 6};      // signal: HIGH while touched
 static const int PAD_PWR[3] = {15, 16, 17};   // set HIGH = 3.3 V for the pad's VCC
 static const uint32_t HOLD_MS = 1000;         // touch longer than this = "hold"
 
-static const int PIN_SCK = 12, PIN_MOSI = 11, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
+static const int PIN_SCK = 13, PIN_MOSI = 14, PIN_DC = 9, PIN_CS = 10, PIN_RST = 8;
 
 class LGFX : public lgfx::LGFX_Device {
   lgfx::Panel_ILI9488 _panel;

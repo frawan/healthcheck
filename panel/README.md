@@ -20,8 +20,8 @@ A small hardware panel that shows the System Status data. Work in progress, buil
 | CS | GPIO 10 |
 | RESET | GPIO 8 |
 | D/C | GPIO 9 |
-| SDI (MOSI) | GPIO 11 |
-| SCK | GPIO 12 |
+| SDI (MOSI) | GPIO 14 |
+| SCK | GPIO 13 |
 | LED | 3V3 |
 | SDO (MISO) | not connected |
 | T_CLK, T_CS, T_DIN, T_OUT, T_IRQ | not connected |
