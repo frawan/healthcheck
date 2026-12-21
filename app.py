@@ -1157,10 +1157,11 @@ class PanelLink:
                         FILES.next_check = time.monotonic() + 15
                     buf, self._rx = self._rx, b""
                 time.sleep(0.05)
-            except Exception:
+            except Exception as e:
                 # unplugged, or the port is in use (Arduino IDE upload / Serial Monitor): try again later
                 if self.state != "panel busy or unplugged":
-                    print("USB panel disconnected or port busy (close Arduino IDE / Serial Monitor)")
+                    print("USB panel disconnected or port busy (close Arduino IDE / Serial Monitor)"
+                          f" [{type(e).__name__}: {str(e)[:120]}]")
                 self.state = "panel busy or unplugged"
                 try:
                     if ser is not None:
