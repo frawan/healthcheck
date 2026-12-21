@@ -1,8 +1,8 @@
 # Ayah of the day and Hadith for kids
 
 The panel shows one Ayah card and one Hadith card per day (picked by date), in the normal 10-second rotation.
-The board can't shape Arabic or Urdu text, so each card is drawn here as a 480 x 320 picture and stored in
-the firmware as `status_panel/deen.h` (ignored by git, like `photos.h`). Without `deen.h` the panel skips these screens.
+The board can't shape Arabic or Urdu text, so each card is drawn here as a 480 x 320 picture. run.bat copies
+the approved cards from `panel/content/ayah` and `panel/content/hadith` to the board over USB (panel README, Step 4).
 
 **Every card must be approved (by Farrukh or the Alim) before it goes on the board.**
 
@@ -20,4 +20,5 @@ the firmware as `status_panel/deen.h` (ignored by git, like `photos.h`). Without
 3. `python3 build_content.py` - checks every Arabic and English text word-for-word against the datasets.
    It must end with `0 mismatches`.
 4. `python3 render.py` - draws the cards into `data/cards/`.
-5. `python3 make_deen.py` - writes `status_panel/deen.h`. Then upload the sketch as usual.
+5. Check the cards in `data/cards/`. **Only after they are approved:** `python3 make_deen.py` copies them into
+   `panel/content/ayah` and `panel/content/hadith`. run.bat sends them to the board.

@@ -94,27 +94,32 @@ The board has no clock battery, so it needs the time from somewhere:
 
 After a power cut it needs the laptop or Wi-Fi again. A DS3231 clock module would remove that need.
 
-## Step 4: pictures
+## Step 4: pictures, Ayah and Hadith cards, GIFs (from folders on the laptop)
 
-The panel can show your own pictures between the other screens, also on plain USB power
-without the laptop:
+run.bat copies these to the board **over the USB cable**. Nothing goes online and there's no Arduino
+upload: put files in a folder and within about 10 seconds they're on the panel. Delete a file and it's
+deleted from the board too. The board keeps them, so they also show on plain USB power without the laptop.
 
-- With run.bat: stats → namaz → picture, every 10 seconds.
-- USB power only: namaz → picture → namaz → next picture.
+| Folder (inside the healthcheck folder) | What to put there |
+|---|---|
+| `panel\content\photos` | Your pictures (JPG, PNG, WEBP, BMP). Cropped to fill the screen; end a name in `-fit` to show the whole picture (slides, text, wide photos). Shown in name order: `1-....jpg`, `2-....jpg` |
+| `panel\content\ayah` | Ayah cards, 480 × 320 JPG. **Only cards that have been approved.** One per day, by date |
+| `panel\content\hadith` | Hadith cards, the same way |
+| `panel\content\gifs` | GIFs. Made smaller automatically if bigger than the screen |
 
-1. Put JPG or PNG files in `panel/photos/`. They are shown in name order, so name them
-   `1-....jpg`, `2-....jpg` and so on.
-2. A picture is cropped to fill the screen. To show the whole picture instead (slides, text,
-   wide panoramas), end its name with `-fit`, for example `2-garden-fit.png`.
-3. Once: `py -m pip install pillow`
-4. From the healthcheck folder: `py panel\tools\make_photos.py`. It writes
-   `panel/status_panel/photos.h` and prints each picture's size.
-5. Arduino IDE: **Tools → Partition Scheme → Huge APP (3MB No OTA/1MB SPIFFS)** (once), then
-   close and reopen the sketch and Upload.
+- run.bat makes the folders the first time it runs, and installs **Pillow** (it needs internet once; no admin rights).
+- The run.bat window shows what happened, e.g. `Panel files: up to date (3 pictures, 30 ayah, 30 hadith, 2 GIFs; 2100 KB of about 4400 KB)`.
+- The board has about 4.4 MB for all of this. If it's full, Ayah and Hadith cards are kept first, then GIFs, then pictures, and run.bat says what didn't fit.
+- `panel/content/` is ignored by git, so your pictures never go to GitHub.
 
-About 1.8 MB is free for pictures. A picture is usually 10–60 KB, so dozens fit; the script
-warns if they don't. `panel/photos/` and `photos.h` are ignored by git, so your pictures never
-go to GitHub. Without `photos.h` the panel just skips pictures.
+**One-time setup** (from version 2.10): `status_panel` has a `partitions.csv` file, which gives the storage the
+rest of the 8 MB flash. Keep **Tools → Partition Scheme → Huge APP (3MB No OTA/1MB SPIFFS)** selected (the app
+size must match) and upload `status_panel` once. The first start formats the storage, so the old GIFs are gone
+from the board until run.bat sends them again. In the Serial Monitor the board prints
+`panel: storage has ... (... of 4800 KB used)`. If it says about 880 KB instead, Arduino IDE ignored
+`partitions.csv`: everything still works, with less room.
+
+`photos.h`, `deen.h`, `status_panel/data`, `make_photos.py` and `fit_gifs.py` are no longer used; old copies of them can be deleted.
 
 ## Step 5: touch pads (TTP223)
 
@@ -178,15 +183,10 @@ Alerts and namaz lights still come first; the colour mode shows the rest of the 
 
 ## Step 8: Ayah of the day and Hadith for kids
 
-Two more screens in the rotation: one Ayah card and one Hadith card per day, chosen by date (30 of each,
-so the list repeats every 30 days). The cards are pictures made on a computer, because the board can't
-draw Arabic or Urdu text. They live in `status_panel/deen.h`, which is ignored by git like `photos.h`.
-
-1. Put `deen.h` in the `status_panel` folder (made with `panel/tools/deen`, see its README).
-2. Upload `status_panel` as usual (Huge APP partition). No `deen.h` = the two screens are skipped.
-
-The cards take about 1.1 MB. With pictures too, keep `photos.h` small enough that both fit
-(about 1.8 MB together).
+Two more screens in the rotation: one Ayah card and one Hadith card per day, chosen by date (the list
+repeats when it runs out). The cards are pictures made on a computer, because the board can't draw Arabic
+or Urdu text (see `panel/tools/deen`). **Every card is approved before it goes on the board.** Approved
+cards go in `panel\content\ayah` and `panel\content\hadith` (Step 4). Empty folders = the two screens are skipped.
 
 ## Step 9: Dollar rate
 
@@ -204,12 +204,4 @@ The last rate is kept on the board, and it's marked OLD in red after 2 days.
 ## Step 10: GIFs
 
 1. Install the **AnimatedGIF** library (Library Manager, by Larry Bank). The sketch needs it to compile.
-2. Put your GIFs in `status_panel/data` (ignored by git). Short file names, up to 8 GIFs.
-3. Run `python panel/tools/fit_gifs.py` to fit them to the screen (add `-small` for half size,
-   which plays much smoother). Keep the total under about 840 KB (the storage area is 896 KB).
-4. Install the LittleFS upload plugin once: download the `.vsix` from
-   github.com/earlephilhower/arduino-littlefs-upload/releases into
-   `C:\Users\<you>\.arduinoIDE\plugins\` (make the folder if needed) and restart Arduino IDE.
-5. Close run.bat and the Serial Monitor. In Arduino IDE press Ctrl+Shift+P and choose
-   **Upload LittleFS to Pico/ESP8266/ESP32**. Keep the partition on Huge APP: the GIFs go in its 1 MB storage area.
-6. Upload `status_panel` as usual (only needed once after installing the library).
+2. Put your GIFs in `panel\content\gifs` (Step 4). Smaller GIFs (e.g. 240 × 160) play smoother.

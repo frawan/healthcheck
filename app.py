@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-VERSION = "2.9.0"
+VERSION = "2.10.0"
 HOST, PORT = "127.0.0.1", 8765
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
@@ -824,10 +824,240 @@ class Rates:
 RATES = None
 
 
+# Pictures, Ayah and Hadith cards and GIFs for the panel. Put files in the four folders under
+# panel\content; while the panel is connected this copies them into the board's storage over the
+# USB cable (and deletes there what was deleted here). No Arduino upload. Needs Pillow.
+#   photos  any JPG/PNG/WEBP/BMP: cropped to fill 480 x 320 (name ending in -fit: whole picture shown)
+#   ayah    Ayah cards (480 x 320 JPG, only cards that have been approved)
+#   hadith  Hadith cards (same)
+#   gifs    GIFs: made smaller if bigger than 480 x 320
+# If the board runs out of room, Ayah and Hadith cards go first, then GIFs, then pictures.
+CONTENT_DIR = os.path.join(CONFIG_DIR, "panel", "content")
+CONTENT_KINDS = (("ayah", "a"), ("hadith", "h"), ("gifs", "g"), ("photos", "p"))   # this order when room is short
+PIC_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+SCREEN_W, SCREEN_H = 480, 320
+
+
+def _cover(img, w, h):
+    from PIL import Image, ImageOps
+    return ImageOps.fit(img, (w, h), Image.LANCZOS, centering=(0.5, 0.5))
+
+
+def _fit_backdrop(img, w, h):
+    """Whole picture in the middle; plain edges are extended, others get a blurred darker copy behind."""
+    from PIL import Image, ImageEnhance, ImageFilter, ImageStat
+    wide = img.width / img.height > w / h
+    edges = [img.crop((0, 0, img.width, 6)), img.crop((0, img.height - 6, img.width, img.height))] if wide \
+        else [img.crop((0, 0, 6, img.height)), img.crop((img.width - 6, 0, img.width, img.height))]
+    if all(max(ImageStat.Stat(e).stddev) < 12 for e in edges):
+        back = Image.new("RGB", (w, h), edges[0].resize((1, 1), Image.BOX).getpixel((0, 0)))
+    else:
+        back = _cover(img, w // 4, h // 4).filter(ImageFilter.GaussianBlur(4)).resize((w, h), Image.BILINEAR)
+        back = ImageEnhance.Brightness(back).enhance(0.55)
+    front = img.copy()
+    front.thumbnail((w, h), Image.LANCZOS)
+    back.paste(front, ((w - front.width) // 2, (h - front.height) // 2))
+    return back
+
+
+def _jpg(img):
+    from io import BytesIO
+    buf = BytesIO()
+    # Baseline JPG (not progressive): the board's decoder only reads baseline.
+    img.save(buf, "JPEG", quality=85, optimize=True, progressive=False, subsampling="4:2:0")
+    return buf.getvalue()
+
+
+def _prepare(kind, path):
+    """The bytes to put on the board, or None if the file can't be used."""
+    from io import BytesIO
+    from PIL import Image, ImageOps, ImageSequence
+    with open(path, "rb") as f:
+        raw = f.read()
+    img = Image.open(BytesIO(raw))
+    if kind == "gifs":
+        if img.format != "GIF":
+            return None
+        k = min(SCREEN_W / img.width, SCREEN_H / img.height, 1.0)
+        if k >= 1.0:
+            return raw                                   # already fits: send as it is
+        size = (max(1, round(img.width * k)), max(1, round(img.height * k)))
+        frames, durs = [], []
+        for fr in ImageSequence.Iterator(img):
+            frames.append(fr.convert("RGB").resize(size, Image.LANCZOS))
+            durs.append(fr.info.get("duration", 50))
+        buf = BytesIO()
+        frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=durs, loop=0, optimize=True)
+        return buf.getvalue()
+    # cards: a 480 x 320 baseline JPG goes as it is (no second compression of the text)
+    if kind in ("ayah", "hadith") and img.format == "JPEG" and img.size == (SCREEN_W, SCREEN_H) \
+            and not img.info.get("progressive") and not img.info.get("progression"):
+        return raw
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    fit = kind != "photos" or os.path.splitext(os.path.basename(path))[0].lower().endswith("-fit")
+    return _jpg(_fit_backdrop(img, SCREEN_W, SCREEN_H) if fit else _cover(img, SCREEN_W, SCREEN_H))
+
+
+class PanelFiles:
+    CHUNK = 768                 # bytes per line (1 KB of base64): the board answers each one
+    CHECK_EVERY = 10.0          # look at the folders this often while the panel is connected
+
+    def __init__(self):
+        self.cache = {}         # path -> (mtime, size, board name, bytes)
+        self.seen = None        # folder contents at the last good sync on this connection
+        self.next_check = 0.0
+        self.warned = False
+        self.state = ""
+        for kind, _ in CONTENT_KINDS:
+            try:
+                os.makedirs(os.path.join(CONTENT_DIR, kind), exist_ok=True)
+            except OSError:
+                pass
+
+    def reset(self):
+        """New connection: check the board's storage again straight away."""
+        self.seen = None
+        self.next_check = 0.0
+
+    def _listing(self):
+        out = []
+        for kind, _ in CONTENT_KINDS:
+            folder = os.path.join(CONTENT_DIR, kind)
+            try:
+                names = sorted(os.listdir(folder), key=str.lower)
+            except OSError:
+                continue
+            for n in names:
+                p = os.path.join(folder, n)
+                ext = os.path.splitext(n)[1].lower()
+                if not os.path.isfile(p) or n.startswith("."):
+                    continue
+                if (kind == "gifs" and ext != ".gif") or (kind != "gifs" and ext not in PIC_EXTS):
+                    continue
+                st = os.stat(p)
+                out.append((kind, p, st.st_mtime_ns, st.st_size))
+        return out
+
+    def _plan(self, listing):
+        """[(board path, bytes)] in the order of CONTENT_KINDS, and the files that couldn't be read."""
+        import hashlib
+        letter = dict(CONTENT_KINDS)
+        plan, bad, count = [], [], {}
+        for kind, p, mt, sz in listing:
+            c = self.cache.get(p)
+            if not c or c[0] != mt or c[1] != sz:
+                try:
+                    data = _prepare(kind, p)
+                except Exception:
+                    data = None
+                if not data:
+                    bad.append(os.path.basename(p))
+                    continue
+                c = self.cache[p] = (mt, sz, hashlib.sha1(data).hexdigest()[:8], data)
+            count[kind] = count.get(kind, 0) + 1
+            ext = "gif" if kind == "gifs" else "jpg"
+            # number = place in name order; the hash makes a changed file a new name, so it is sent again
+            plan.append((f"/{letter[kind]}/{count[kind]:03d}-{c[2]}.{ext}", c[3]))
+        return plan, bad
+
+    def due(self):
+        return time.monotonic() >= self.next_check
+
+    def sync(self, link, ser):
+        """Make the board's storage match the folders. Returns False if the link failed."""
+        self.next_check = time.monotonic() + self.CHECK_EVERY
+        listing = self._listing()
+        if self.seen == listing:
+            return True
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            if not self.warned:
+                print("Panel files: needs Pillow (close and start run.bat again to install it)")
+                self.warned = True
+            return True
+        plan, bad = self._plan(listing)
+        for n in bad:
+            print(f"Panel files: can't read {n} - skipped")
+
+        lines = link.ask(ser, "Q|", until="Z|end", timeout=10)
+        if not lines or not lines[-1].startswith("Z|end|"):
+            print("Panel files: the board didn't answer (is the new status_panel uploaded?)")
+            self.next_check = time.monotonic() + 60
+            return True
+        on_board = {}
+        for l in lines[:-1]:
+            parts = l.split("|")
+            if len(parts) == 4 and parts[1] == "f":
+                on_board[parts[2]] = int(parts[3] or 0)
+        end = lines[-1].split("|")
+        total = int(end[3]) if len(end) > 3 and end[3].isdigit() else 0
+
+        # Room: LittleFS stores in 4 KB blocks, plus one block per file; keep some space spare.
+        def cost(n):
+            return (n + 4095) // 4096 * 4096 + 4096
+        room = int(total * 0.9) - 4 * 4096
+        keep, left_out = {}, []
+        used = 0
+        for path, data in plan:
+            if used + cost(len(data)) <= room:
+                keep[path] = data
+                used += cost(len(data))
+            else:
+                left_out.append(path)
+
+        deleted = 0
+        for path in on_board:
+            if path not in keep or on_board[path] != len(keep[path]):
+                if link.ask_one(ser, f"X|{path}") != "Z|ok":
+                    return False
+                deleted += 1
+        to_send = [(p, d) for p, d in keep.items() if on_board.get(p) != len(d)]
+        if to_send:
+            print(f"Panel files: sending {len(to_send)} file(s) to the panel ...")
+        sent = 0
+        for path, data in to_send:
+            if not self._send(link, ser, path, data):
+                print(f"Panel files: sending {path} failed - will try again")
+                link.ask_one(ser, "R|")
+                return False
+            sent += 1
+        if sent or deleted:
+            link.ask_one(ser, "R|")
+        kinds = {"a": "ayah", "h": "hadith", "g": "GIFs", "p": "pictures"}
+        have = {}
+        for p in keep:
+            have[p[1]] = have.get(p[1], 0) + 1
+        summary = ", ".join(f"{have.get(k, 0)} {kinds[k]}" for k in "pahg")
+        print(f"Panel files: up to date ({summary}; {used // 1024} KB of about {room // 1024} KB)"
+              + (f", {sent} sent" if sent else "") + (f", {deleted} removed" if deleted else ""))
+        if left_out:
+            print(f"Panel files: no room on the board for {len(left_out)} file(s) - remove some pictures or GIFs")
+        self.state = summary
+        self.seen = listing
+        return True
+
+    def _send(self, link, ser, path, data):
+        import base64
+        import zlib
+        if link.ask_one(ser, f"F|{path}|{len(data)}") != "Z|k|0":
+            return False
+        for i in range(0, len(data), self.CHUNK):
+            piece = data[i:i + self.CHUNK]
+            want = f"Z|k|{i + len(piece)}"
+            if link.ask_one(ser, "D|" + base64.b64encode(piece).decode("ascii")) != want:
+                return False
+        return link.ask_one(ser, f"E|{zlib.crc32(data):08x}") == "Z|ok"
+
+
+FILES = None
+
+
 class PanelLink:
     def __init__(self, sampler):
         self.sampler = sampler
         self.state = "starting"
+        self._rx = b""
 
     @staticmethod
     def _find():
@@ -838,20 +1068,52 @@ class PanelLink:
         return None
 
     @staticmethod
-    def _read_buttons(ser, buf):
+    def _handle(line):
         """The panel sends 'B|media=<action>' when a touch pad is pressed. Only the fixed media
         actions are accepted (same list as the page's buttons); anything else is ignored."""
+        if line.startswith("B|media=") and MEDIA:
+            MEDIA.command(line[len("B|media="):])
+        elif line.startswith("L|") and WEATHER:
+            WEATHER.set_location(line)
+
+    def _read_buttons(self, ser, buf):
         n = ser.in_waiting
         if n:
             buf += ser.read(n)
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
-            line = line.strip().decode("ascii", "ignore")
-            if line.startswith("B|media=") and MEDIA:
-                MEDIA.command(line[len("B|media="):])
-            elif line.startswith("L|") and WEATHER:
-                WEATHER.set_location(line)
+            self._handle(line.strip().decode("ascii", "ignore"))
         return buf[-200:]                          # never let a half line grow without limit
+
+    def ask(self, ser, line, until=None, timeout=3.0):
+        """Send one file command and return the panel's 'Z|' answer lines: the first one, or all of
+        them up to the one starting with `until`. Touch pad lines that arrive meanwhile still work.
+        Returns [] if no answer came in time."""
+        ser.write((line + "\n").encode("ascii"))
+        got, buf = [], self._rx
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            n = ser.in_waiting
+            if n:
+                buf += ser.read(n)
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                l = raw.strip().decode("ascii", "ignore")
+                if not l.startswith("Z|"):
+                    self._handle(l)
+                    continue
+                got.append(l)
+                if until is None or l.startswith(until) or l.startswith("Z|err"):
+                    self._rx = buf
+                    return got
+            if not n:
+                time.sleep(0.002)
+        self._rx = buf[-2000:]
+        return []
+
+    def ask_one(self, ser, line):
+        r = self.ask(ser, line)
+        return r[0] if r else ""
 
     def run(self):
         try:
@@ -879,12 +1141,21 @@ class PanelLink:
                     ser.open()
                     self.state = f"connected ({dev})"
                     print(f"USB panel connected on {dev}")
+                    self._rx = b""
+                    if FILES:
+                        FILES.reset()
+                        FILES.next_check = time.monotonic() + 2   # let the board answer the first line
                 if time.monotonic() >= next_send:
                     d = self.sampler.get()             # counts as a viewer: keeps full readings on
                     if d.get("ok"):
                         ser.write(panel_line(d).encode("ascii", "replace"))
                     next_send = time.monotonic() + PANEL_EVERY
                 buf = self._read_buttons(ser, buf)     # touch pads on the panel
+                if FILES and FILES.due():
+                    self._rx = buf
+                    if not FILES.sync(self, ser):      # pictures, cards and GIFs from panel\content
+                        FILES.next_check = time.monotonic() + 15
+                    buf, self._rx = self._rx, b""
                 time.sleep(0.05)
             except Exception:
                 # unplugged, or the port is in use (Arduino IDE upload / Serial Monitor): try again later
@@ -1265,13 +1536,14 @@ def main():
     threading.Thread(target=s.run, daemon=True).start()
     threading.Thread(target=s.run_net, daemon=True).start()
     threading.Thread(target=s.run_inet, daemon=True).start()
-    global PHONE, MEDIA, PANEL, WEATHER, RATES
+    global PHONE, MEDIA, PANEL, WEATHER, RATES, FILES
     MEDIA = Media(s)
     threading.Thread(target=MEDIA.run, daemon=True).start()
     WEATHER = Weather()
     threading.Thread(target=WEATHER.run, daemon=True).start()
     RATES = Rates()
     threading.Thread(target=RATES.run, daemon=True).start()
+    FILES = PanelFiles()
     PANEL = PanelLink(s)
     threading.Thread(target=PANEL.run, daemon=True).start()
     PHONE = PhoneLink()

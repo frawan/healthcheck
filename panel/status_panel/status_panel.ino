@@ -4,9 +4,11 @@
 //   alert: only while something is wrong on the laptop (CPU/RAM high, disk full, battery low, no internet)
 //   stats: only while the laptop is connected (run.bat running)
 //   weather: only when fresh weather is known (from run.bat, or over the hotspot)
-//   ayah / hadith: one card of each per day, only if deen.h is there (panel/tools/deen)
+//   ayah / hadith: one card of each per day, if there are cards in the board's storage
 //   dollar: mid-market USD rate and the POC rate (x 0.97), if RATE_API_KEY is in secrets.h
-//   GIFs: from the board's storage (status_panel/data), if the AnimatedGIF library is installed
+//   GIFs and pictures: from the board's storage
+// Pictures, Ayah and Hadith cards and GIFs come from the laptop's panel\content folders: run.bat
+// copies them over the USB cable into the board's storage (see "storage" below). No Arduino upload.
 // Touch pads: 1 next screen / hold screen, 2 play-pause / next track, 3 volume up / down.
 // Time: from the laptop (epoch field), or from the internet over Wi-Fi (optional, see secrets.example.h).
 //       The board has no clock battery: after a power cut it needs the laptop or Wi-Fi again.
@@ -22,6 +24,7 @@
 // Colours: always use uint16_t (RGB565) for colour variables. LovyanGFX reads uint32_t as RGB888,
 // so TFT_RED stored in a uint32_t shows green.
 
+#include <LittleFS.h>   // before LovyanGFX, so tft.drawJpgFile() can read from the board's storage
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include <WiFi.h>
@@ -45,32 +48,11 @@
 #define WIFI_PASS ""
 #endif
 
-// Optional pictures. Put them in panel/photos/ and run panel/tools/make_photos.py,
-// which writes photos.h (ignored by git). Without photos.h the panel simply skips pictures.
-#if __has_include("photos.h")
-#include "photos.h"
-#endif
-#ifndef PHOTO_COUNT
-#define PHOTO_COUNT 0
-#endif
-
-// Optional Ayah of the day + Hadith for kids cards, made by panel/tools/deen (see its README).
-// Without deen.h the panel simply skips these two screens.
-// GIF screen: needs the AnimatedGIF library (Library Manager, by Larry Bank) and GIFs uploaded from
-// the sketch's data folder with the LittleFS upload tool. No GIFs uploaded = the screen is skipped.
+// GIF screen: needs the AnimatedGIF library (Library Manager, by Larry Bank).
 // (Included directly: Arduino only finds a library when it sees a plain #include of it.)
 #include <AnimatedGIF.h>
-#include <LittleFS.h>
 #define HAVE_GIF 1
 #include <WiFiClientSecure.h>
-
-#if __has_include("deen.h")
-#include "deen.h"
-#endif
-#ifndef DEEN_AYAH_N
-#define DEEN_AYAH_N 0
-#define DEEN_HADITH_N 0
-#endif
 
 // ---------------------------------------------------------------- settings
 static const char* CITY = "LAHORE";
@@ -1140,36 +1122,244 @@ void ledTick(bool laptop) {
   ledSet(0, 0, 0);
 }
 
+// ---------------------------------------------------------------- storage (pictures, cards, GIFs)
+// run.bat keeps the board's storage the same as the laptop's panel\content folders, over the USB
+// cable. Folders on the board:  /p pictures (JPG)   /a Ayah cards (JPG)   /h Hadith cards (JPG)   /g GIFs
+// Commands from the laptop, one line each. Every reply starts with "Z|":
+//   Q|                list the files       -> Z|f|<path>|<size> ... then Z|end|<used>|<total>
+//   F|<path>|<size>   start a file         -> Z|k|0
+//   D|<base64>        next piece           -> Z|k|<bytes so far>
+//   E|<crc32 hex>     finish: check + keep -> Z|ok   (or Z|err|<why>, and the file is dropped)
+//   X|<path>          delete a file        -> Z|ok
+//   R|                files changed: read the lists again -> Z|ok
+// A file is written as <path>.tmp and only renamed when its size and checksum are right, so a
+// pulled cable never leaves half a picture on screen.
+const int LIST_MAX = 100;
+String pList[LIST_MAX], aList[LIST_MAX], hList[LIST_MAX], gList[LIST_MAX];
+int pCount = 0, aCount = 0, hCount = 0, gCount = 0;
+bool storeOk = false;
+
+void gifStop();   // in the GIF section below
+
+String baseName(const String& n) {
+  int s = n.lastIndexOf('/');
+  return s >= 0 ? n.substring(s + 1) : n;
+}
+
+int scanDir(const char* dir, String* out) {
+  int n = 0;
+  File d = LittleFS.open(dir);
+  if (!d || !d.isDirectory()) return 0;
+  for (File f = d.openNextFile(); f && n < LIST_MAX; f = d.openNextFile()) {
+    if (f.isDirectory()) continue;
+    String nm = baseName(f.name());
+    if (nm.endsWith(".tmp")) continue;
+    out[n++] = String(dir) + "/" + nm;
+  }
+  for (int i = 1; i < n; i++) {               // name order (the laptop numbers them 001-, 002- ...)
+    String k = out[i];
+    int j = i - 1;
+    while (j >= 0 && out[j] > k) { out[j + 1] = out[j]; j--; }
+    out[j + 1] = k;
+  }
+  return n;
+}
+
+void storeScan() {
+  pCount = scanDir("/p", pList);
+  aCount = scanDir("/a", aList);
+  hCount = scanDir("/h", hList);
+  gCount = scanDir("/g", gList);
+  Serial.printf("panel: storage has %d pictures, %d ayah, %d hadith, %d GIFs (%u of %u KB used)\n",
+                pCount, aCount, hCount, gCount,
+                (unsigned)(LittleFS.usedBytes() / 1024), (unsigned)(LittleFS.totalBytes() / 1024));
+}
+
+void storeBegin() {
+  // true = format if it can't be read: the first start after the new storage layout
+  // (partitions.csv) starts empty, and run.bat fills it again.
+  storeOk = LittleFS.begin(true);
+  if (!storeOk) {
+    Serial.println("panel: storage could not be started");
+    return;
+  }
+  LittleFS.mkdir("/p");
+  LittleFS.mkdir("/a");
+  LittleFS.mkdir("/h");
+  LittleFS.mkdir("/g");
+  storeScan();
+}
+
+// Same CRC-32 as Python's zlib.crc32, so the laptop can check every file.
+uint32_t crcAdd(uint32_t c, const uint8_t* p, size_t n) {
+  c = ~c;
+  while (n--) {
+    c ^= *p++;
+    for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+  }
+  return ~c;
+}
+
+int b64val(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+// Decodes base64 into out (room for max bytes). Returns the byte count, or -1 if it isn't valid.
+int b64decode(const char* s, int len, uint8_t* out, int max) {
+  uint32_t acc = 0;
+  int bits = 0, n = 0;
+  for (int i = 0; i < len; i++) {
+    if (s[i] == '=') break;
+    int v = b64val(s[i]);
+    if (v < 0) return -1;
+    acc = (acc << 6) | (uint32_t)v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (n >= max) return -1;
+      out[n++] = (uint8_t)(acc >> bits);
+    }
+  }
+  return n;
+}
+
+// Only our four folders (and old GIFs in the top folder, for deleting), short plain names.
+bool pathOk(const String& p, bool forWrite) {
+  if (p.length() < 4 || p.length() > 48 || p.indexOf("..") >= 0) return false;
+  for (unsigned i = 0; i < p.length(); i++) {
+    char c = p[i];
+    if (!isalnum((unsigned char)c) && c != '/' && c != '.' && c != '-' && c != '_') return false;
+  }
+  if (p.startsWith("/p/") || p.startsWith("/a/") || p.startsWith("/h/") || p.startsWith("/g/"))
+    return p.indexOf('/', 3) < 0;
+  return !forWrite && p.lastIndexOf('/') == 0;
+}
+
+File rxFile;
+String rxPath;
+bool rxOpen = false;
+uint32_t rxSize = 0, rxGot = 0, rxCrc = 0, rxLast = 0;
+uint8_t rxBuf[800];
+
+void rxAbort() {
+  if (!rxOpen) return;
+  rxFile.close();
+  LittleFS.remove(rxPath + ".tmp");
+  rxOpen = false;
+}
+
+void zErr(const char* why) {
+  rxAbort();
+  Serial.printf("Z|err|%s\n", why);
+}
+
+void listFiles(const char* dir) {
+  File d = LittleFS.open(dir);
+  if (!d || !d.isDirectory()) return;
+  String pre = strcmp(dir, "/") == 0 ? String("/") : String(dir) + "/";
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    if (f.isDirectory()) continue;
+    Serial.printf("Z|f|%s|%u\n", (pre + baseName(f.name())).c_str(), (unsigned)f.size());
+  }
+}
+
+void fileCmd(const String& l) {
+  if (!storeOk) { zErr("no storage"); return; }
+  char c = l[0];
+  if (c == 'Q') {
+    rxAbort();
+    listFiles("/");
+    listFiles("/p");
+    listFiles("/a");
+    listFiles("/h");
+    listFiles("/g");
+    Serial.printf("Z|end|%u|%u\n", (unsigned)LittleFS.usedBytes(), (unsigned)LittleFS.totalBytes());
+  } else if (c == 'F') {
+    rxAbort();
+    int bar = l.indexOf('|', 2);
+    if (bar < 0) { zErr("bad start"); return; }
+    rxPath = l.substring(2, bar);
+    rxSize = (uint32_t)l.substring(bar + 1).toInt();
+    if (!pathOk(rxPath, true)) { zErr("bad name"); return; }
+    if (rxSize == 0 || rxSize > LittleFS.totalBytes()) { zErr("bad size"); return; }
+    rxFile = LittleFS.open(rxPath + ".tmp", "w");
+    if (!rxFile) { zErr("can't write"); return; }
+    rxOpen = true;
+    rxGot = rxCrc = 0;
+    rxLast = millis();
+    Serial.print("Z|k|0\n");
+  } else if (c == 'D') {
+    if (!rxOpen) { zErr("no file"); return; }
+    int n = b64decode(l.c_str() + 2, (int)l.length() - 2, rxBuf, sizeof(rxBuf));
+    if (n < 0 || rxGot + (uint32_t)n > rxSize) { zErr("bad piece"); return; }
+    if (rxFile.write(rxBuf, n) != (size_t)n) { zErr("storage full"); return; }
+    rxCrc = crcAdd(rxCrc, rxBuf, n);
+    rxGot += n;
+    rxLast = millis();
+    Serial.printf("Z|k|%u\n", (unsigned)rxGot);
+  } else if (c == 'E') {
+    if (!rxOpen) { zErr("no file"); return; }
+    rxFile.close();
+    rxOpen = false;
+    uint32_t want = (uint32_t)strtoul(l.c_str() + 2, nullptr, 16);
+    String tmp = rxPath + ".tmp";
+    if (rxGot != rxSize || rxCrc != want) {
+      LittleFS.remove(tmp);
+      Serial.print("Z|err|checksum\n");
+      return;
+    }
+    if (rxPath.startsWith("/g/")) gifStop();     // don't replace a GIF while it plays
+    LittleFS.remove(rxPath);
+    if (!LittleFS.rename(tmp, rxPath)) {
+      LittleFS.remove(tmp);
+      Serial.print("Z|err|can't keep\n");
+      return;
+    }
+    Serial.print("Z|ok\n");
+  } else if (c == 'X') {
+    String p = l.substring(2);
+    if (!pathOk(p, false)) { zErr("bad name"); return; }
+    if (p.startsWith("/g/") || p.lastIndexOf('/') == 0) gifStop();
+    LittleFS.remove(p);
+    Serial.print("Z|ok\n");
+  } else if (c == 'R') {
+    storeScan();
+    Serial.print("Z|ok\n");
+  }
+}
+
 // ---------------------------------------------------------------- pictures
 int photoIndex = -1;
 
 void drawPhoto() {
-#if PHOTO_COUNT > 0
-  photoIndex = (photoIndex + 1) % PHOTO_COUNT;   // next picture each time
-  // Straight to the screen: a full-screen sprite (300 KB) doesn't fit without PSRAM.
-  if (!tft.drawJpg(PHOTOS[photoIndex].data, PHOTOS[photoIndex].len, 0, 0)) {
+  if (pCount <= 0) return;
+  photoIndex = (photoIndex + 1) % pCount;   // next picture each time
+  // Straight from storage to the screen: a full-screen sprite (300 KB) doesn't fit without PSRAM.
+  if (!tft.drawJpgFile(LittleFS, pList[photoIndex].c_str(), 0, 0)) {
     tft.fillScreen(TFT_BLACK);
-    Serial.printf("panel: picture %d could not be read\n", photoIndex + 1);
+    Serial.printf("panel: can't show %s\n", pList[photoIndex].c_str());
   }
-#endif
 }
 
 // ---------------------------------------------------------------- Ayah / Hadith of the day
-// One card of each per day, the same all day; the list repeats every 30 days.
+// One card of each per day (picked by the date), the same all day; the list then repeats.
 void drawDeen(bool ayah) {
-#if DEEN_AYAH_N > 0 || DEEN_HADITH_N > 0
+  int n = ayah ? aCount : hCount;
+  if (n <= 0) return;
   time_t now = time(nullptr);
   tm t;
   localtime_r(&now, &t);
   long day = civilDay(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
-  int n = ayah ? DEEN_AYAH_N : DEEN_HADITH_N;
-  if (n <= 0) return;
-  const DeenCard& c = ayah ? DEEN_AYAH[day % n] : DEEN_HADITH[day % n];
-  if (!tft.drawJpg(c.data, c.len, 0, 0)) {
+  const String& p = ayah ? aList[day % n] : hList[day % n];
+  if (!tft.drawJpgFile(LittleFS, p.c_str(), 0, 0)) {
     tft.fillScreen(TFT_BLACK);
-    Serial.println("panel: card could not be read");
+    Serial.printf("panel: can't show %s\n", p.c_str());
   }
-#endif
 }
 
 // ---------------------------------------------------------------- dollar rate
@@ -1282,15 +1472,13 @@ void usdDraw() {
 }
 
 // ---------------------------------------------------------------- GIF screen
-// Plays the GIFs from the board's LittleFS storage (uploaded from status_panel/data), one per turn,
+// Plays the GIFs from the board's storage (/g, copied by run.bat from panel\content\gifs), one per turn,
 // looping for the normal 10 seconds. Frames are drawn one at a time from loop(), so the pads and
 // the laptop link keep working while it plays.
 #if HAVE_GIF
 AnimatedGIF gif;
 File gifFile;
-const int GIF_MAX = 8;
-String gifNames[GIF_MAX];
-int gifCount = 0, gifIdx = 0, gifX = 0, gifY = 0;
+int gifIdx = 0, gifX = 0, gifY = 0;
 bool gifOpen = false;
 uint32_t gifNextFrame = 0;
 uint16_t gifLine[480];
@@ -1348,23 +1536,11 @@ void gifDrawCb(GIFDRAW* d) {
 
 void gifBegin() {
   gif.begin(BIG_ENDIAN_PIXELS);    // LovyanGFX takes 16-bit pixels byte-swapped; little-endian gave wrong colours
-  if (!LittleFS.begin(false)) {
-    Serial.println("panel: no GIF storage (upload the data folder with the LittleFS tool)");
-    return;
-  }
-  File root = LittleFS.open("/");
-  for (File f = root.openNextFile(); f && gifCount < GIF_MAX; f = root.openNextFile()) {
-    String n = f.name();
-    String low = n;
-    low.toLowerCase();
-    if (!f.isDirectory() && low.endsWith(".gif")) gifNames[gifCount++] = n.startsWith("/") ? n : "/" + n;
-  }
-  Serial.printf("panel: %d GIF(s)\n", gifCount);
 }
 
 bool gifStart() {
-  if (!gifCount) return false;
-  const char* name = gifNames[gifIdx % gifCount].c_str();
+  if (!gCount) return false;
+  const char* name = gList[gifIdx % gCount].c_str();
   if (!gif.open(name, gifOpenCb, gifCloseCb, gifReadCb, gifSeekCb, gifDrawCb)) {
     Serial.printf("panel: can't play %s\n", name);
     gifIdx++;
@@ -1395,10 +1571,9 @@ void gifStop() {
   if (!gifOpen) return;
   gif.close();
   gifOpen = false;
-  gifIdx = (gifIdx + 1) % (gifCount ? gifCount : 1);   // next GIF next time
+  gifIdx = (gifIdx + 1) % (gCount ? gCount : 1);   // next GIF next time
 }
 #else
-const int gifCount = 0;
 void gifBegin() {}
 bool gifStart() { return false; }
 void gifTick() {}
@@ -1529,12 +1704,12 @@ int buildCycle(bool laptop, Mode* list) {
   if (timeValid()) list[n++] = M_NAMAZ;
   else if (!laptop) list[n++] = M_NOTIME;
   if (timeValid()) list[n++] = M_CLOCK;
-  if (timeValid() && DEEN_AYAH_N > 0) list[n++] = M_AYAH;     // needs the date to pick today's card
-  if (timeValid() && DEEN_HADITH_N > 0) list[n++] = M_HADITH;
+  if (timeValid() && aCount > 0) list[n++] = M_AYAH;     // needs the date to pick today's card
+  if (timeValid() && hCount > 0) list[n++] = M_HADITH;
   if (weatherFresh()) list[n++] = M_WEATHER;
   if (usdPkr > 0 && timeValid()) list[n++] = M_USD;
-  if (gifCount > 0) list[n++] = M_GIF;
-  if (PHOTO_COUNT > 0) list[n++] = M_PHOTO;
+  if (gCount > 0) list[n++] = M_GIF;
+  if (pCount > 0) list[n++] = M_PHOTO;
   return n;
 }
 
@@ -1543,6 +1718,7 @@ void setup() {
   // 256 bytes, so while the screen was busy drawing the end of each line was lost and the panel
   // never saw the laptop. A bigger buffer fixes that.
   Serial.setRxBufferSize(4096);
+  rxLine.reserve(1100);     // file pieces from the laptop are about 1 KB per line
   Serial.begin(115200);
   delay(300);
   Serial.println("panel: starting");
@@ -1580,6 +1756,7 @@ void setup() {
   kidMode = prefs.getUChar("kid", KM_OFF) % KM_COUNT;
   usdPkr = prefs.getFloat("usd", 0);
   usdAt = (time_t)prefs.getULong("usdt", 0);
+  storeBegin();
   gifBegin();
   wifiStart();   // only if Wi-Fi is set up in secrets.h
 }
@@ -1591,12 +1768,17 @@ void loop() {
       if (rxLine.startsWith("S|")) {
         latest = rxLine;
         haveNew = true;
+      } else if (rxLine.length() >= 2 && rxLine[1] == '|' && strchr("QFDEXR", rxLine[0])) {
+        fileCmd(rxLine);            // a file from the laptop's panel\content folders
+        lastData = millis();        // the laptop is there, even while it sends files instead of stats
+        waiting = false;
       }
       rxLine = "";
-    } else if (c != '\r' && rxLine.length() < 600) {
+    } else if (c != '\r' && rxLine.length() < 1100) {
       rxLine += c;
     }
   }
+  if (rxOpen && millis() - rxLast > 10000) rxAbort();   // the laptop stopped half way: drop that file
 
   bool fresh = haveNew;
   if (haveNew) {
@@ -1688,5 +1870,5 @@ void loop() {
   if (mode == M_GIF) gifTick();
   if (mode == M_NAMAZ) namazTick();
   if (mode == M_CLOCK) clockTick();
-  delay(10);
+  if (!rxOpen) delay(10);   // while a file comes in, answer each piece at once
 }
