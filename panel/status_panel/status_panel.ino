@@ -448,8 +448,14 @@ uint32_t wifiStartedAt = 0, wifiConnectedAt = 0, wifiNextTry = 0;
 
 void wifiStart() {
   if (!strlen(WIFI_SSID)) return;
+  Serial.println("panel: wifi starting (low power)");
+  Serial.flush();
+  // Low transmit power: full power pulls a current spike that dropped the voltage on USB power
+  // ("Brownout detector was triggered" and a restart loop). The hotspot is close, so this is plenty.
   WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   configTzTime(TZ_POSIX, "pool.ntp.org", "time.google.com");
   wifiOn = true;
   wifiStartedAt = millis();
